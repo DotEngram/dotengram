@@ -21,8 +21,10 @@ DRY_RUN=0
 CONNECT_MODE="ask"   # ask | yes | no
 UNINSTALL_HOOKS=0
 MODEL_CHOICE="engram-1"  # engram-1 | engram-1-multilingual | none
+MODEL_MODE="ask"         # ask | flag
 if [ "${ENGRAM_NO_MODEL:-0}" = "1" ]; then
   MODEL_CHOICE="none"
+  MODEL_MODE="flag"
 fi
 
 while [ "$#" -gt 0 ]; do
@@ -63,9 +65,15 @@ while [ "$#" -gt 0 ]; do
       ;;
     --no-model)
       MODEL_CHOICE="none"
+      MODEL_MODE="flag"
+      ;;
+    --english)
+      MODEL_CHOICE="engram-1"
+      MODEL_MODE="flag"
       ;;
     --multilingual)
       MODEL_CHOICE="engram-1-multilingual"
+      MODEL_MODE="flag"
       ;;
     --uninstall-hooks)
       UNINSTALL_HOOKS=1
@@ -80,8 +88,9 @@ Options:
   --prefix <dir>      Install directory prefix (default: \$HOME/.local)
   --version <tag>     Release tag to download (default: latest)
   --from-source       Compile directly from local src/engram.c via \${CC:-cc}
-  --multilingual      Download 14-language model (67.8 MB) instead of English (19.7 MB)
-  --no-model          Skip downloading the optional local AI recall model
+  --english           Download English local model (20 MB, default)
+  --multilingual      Download 14-language local model (68 MB)
+  --no-model          Skip downloading the local AI model
   --connect, --yes    Auto-scan installed coding CLIs and connect local hooks
   --no-hooks          Install binary only (do not scan or touch AI tool configs)
   --uninstall-hooks   Cleanly remove DotEngram hooks/plugins from AI tool configs
@@ -931,16 +940,33 @@ echo ""
 echo "✓ Installed engram (${INSTALLED_VIA}) → ${PREFIX}/bin/engram"
 "${PREFIX}/bin/engram" --version
 
-# Default local recall model download (SHA-256 verified, Apache-2.0, CPU-only; skip with --no-model)
+# Interactive local AI model choice (defaults to English 20 MB; flags override)
+if [ "${MODEL_MODE}" = "ask" ] && [ -z "${CI:-}" ] && [ -z "${NONINTERACTIVE:-}" ] && [ -t 1 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+  echo "" > /dev/tty
+  echo "Choose your local AI model (runs 100% on-device):" > /dev/tty
+  echo "  [1] English — 20 MB (default)" > /dev/tty
+  echo "  [2] Multilingual (14 languages) — 68 MB" > /dev/tty
+  printf "Select [1/2] (Enter for English): " > /dev/tty
+  MODEL_ANS=""
+  if IFS= read -r MODEL_ANS < /dev/tty; then
+    case "${MODEL_ANS}" in
+      2|[Mm]|[Mm][Uu][Ll][Tt][Ii]*) MODEL_CHOICE="engram-1-multilingual" ;;
+      [Nn]|[Nn][Oo]|[Ss][Kk][Ii][Pp]) MODEL_CHOICE="none" ;;
+      *) MODEL_CHOICE="engram-1" ;;
+    esac
+  fi
+fi
+
+# Local AI model download (SHA-256 verified, Apache-2.0, CPU-only)
 if [ "${MODEL_CHOICE}" != "none" ]; then
   MODEL_DIR="${HOME}/.engram/models"
   MODEL_FILE="${MODEL_DIR}/${MODEL_CHOICE}.engram.model"
   if [ "${MODEL_CHOICE}" = "engram-1-multilingual" ]; then
     MODEL_SHA="bff7d6679c57d02257e760c82dff3e8113b966f0b11c746d763e552ae67d8eeb"
-    MODEL_SIZE="67.8 MB"
+    MODEL_SIZE="68 MB"
   else
     MODEL_SHA="5eab88b7d4c114fc716df5021b73214af18b91e62de4ded99d31c6ac4ad08ba6"
-    MODEL_SIZE="19.7 MB"
+    MODEL_SIZE="20 MB"
   fi
   mkdir -p "${MODEL_DIR}"
   EXISTING_SHA=""
@@ -951,16 +977,16 @@ if [ "${MODEL_CHOICE}" != "none" ]; then
     echo "✓ Local model ${MODEL_CHOICE} already verified → ${MODEL_FILE}"
   else
     echo ""
-    echo "Downloading local recall model ${MODEL_CHOICE} (${MODEL_SIZE}, Apache-2.0, CPU-only)..."
+    echo "Downloading local AI model ${MODEL_CHOICE} (${MODEL_SIZE})..."
     if "${PREFIX}/bin/engram" model pull "${MODEL_CHOICE}" --dest "${MODEL_DIR}" >/dev/null 2>&1; then
       echo "✓ Verified local model ${MODEL_CHOICE} → ${MODEL_FILE}"
     else
-      echo "  Note: Could not download ${MODEL_CHOICE} right now (offline or private preview)."
-      echo "        Offline fast-path still works immediately; pull anytime with: engram model pull ${MODEL_CHOICE}"
+      echo "  Note: Could not download ${MODEL_CHOICE} right now (no internet or private preview)."
+      echo "        Pull it anytime with: engram model pull ${MODEL_CHOICE}"
     fi
   fi
 else
-  echo "Skipped local model download (--no-model; offline fast-path ready)."
+  echo "Skipped local AI model download (pull anytime with: engram model pull engram-1)."
 fi
 
 # Optional, transparent AI tool auto-connection (never silent in non-interactive shells)
