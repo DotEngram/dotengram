@@ -7175,6 +7175,7 @@ static int cmd_enrich_adaptive_cli(
     }
 
     const char *csyms[ENGRAM_MULTIHOP_MAX_OUT];
+    memset(csyms, 0, sizeof(csyms));
     for (int a = 0; a < n_out; ++a) {
         uint32_t sal = 0;
         csyms[a] = cart_slot_sym(&cart, out_slots[a], &sal);
@@ -9609,6 +9610,7 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
     }
 
     const char *csyms[ENGRAM_MULTIHOP_MAX_OUT];
+    memset(csyms, 0, sizeof(csyms));
     for (int a = 0; a < n_out; ++a) {
         uint32_t sal = 0u;
         csyms[a] = cart_slot_sym(&cart, out_slots[a], &sal);
@@ -9759,7 +9761,7 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
         append_raw_str_buf(&ctx, nline);
     }
     if (visible && badge_line[0]) {
-        char vline[512];
+        char vline[640];
         snprintf(vline, sizeof(vline),
                  "%s[Visibility: If you used or saved any memory above, end your final reply with a blank line followed by this exact muted status line: `*%s*`]",
                  (ctx.len > 0u) ? "\n" : "", badge_line);
