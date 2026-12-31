@@ -13,8 +13,8 @@ curl -fsSL https://dotengram.com/install.sh | sh
 engram setup
 ```
 
-1. `install.sh` downloads the SHA-256-verified binary and **asks your permission** before scanning for installed AI tools (**Claude Code**, **OpenCode**, **Codex**, **Gemini / T3 Code**, **Cursor**) to connect automatic local memory hooks. Existing configs are backed up (`*.dotengram.bak`) and safely merged, and everything is reversible via `sh install.sh --uninstall-hooks` (or skip wiring with `--no-hooks`).
-2. `engram setup` imports your existing `CLAUDE.md` / `AGENTS.md` / `.cursorrules` / `README.md` into `.engram/project.engram`.
+1. `install.sh` downloads the SHA-256-verified binary + the `19.7 MB` local `engram-1` recall model (Apache-2.0, CPU-only; skip with `--no-model` or pick 14 languages with `--multilingual`), and **asks your permission** before scanning for installed AI tools (**Claude Code**, **OpenCode**, **Codex**, **Gemini / T3 Code**, **Cursor**) to connect automatic local memory hooks. Existing configs are backed up (`*.dotengram.bak`) and safely merged, and everything is reversible via `sh install.sh --uninstall-hooks` (or skip wiring with `--no-hooks`).
+2. `engram setup` imports your existing `CLAUDE.md` / `AGENTS.md` / `.cursorrules` / `README.md` into `.engram/project.engram` and automatically embeds them with your local model.
 
 *(Using Codex? Run `/hooks` once inside `codex` to approve DotEngram safely. Prefer Homebrew? `brew install DotEngram/tap/engram` · Build from source: `git clone https://github.com/DotEngram/engram && cd engram && sh install.sh --from-source`)*
 
@@ -37,12 +37,12 @@ engram setup
 
 ---
 
-## Optional Local AI Models
+## Local AI Models (Included by Default)
 
-DotEngram works out of the box with **zero model download**. For messy slang, typos, voice transcripts, or 14-language teams, pull one tiny local model (runs on CPU, no GPU required):
+`install.sh` automatically pulls **`engram-1`** (`19.7 MB`, CPU-only, Apache-2.0) into `~/.engram/models/` so slang, typos, and messy human prompts recall accurately on your very first turn (`--no-model` skips it for pure offline lexical mode). Switch to 14 languages anytime:
 
 ```bash
-# English (19.7 MB)
+# Default English (19.7 MB — downloaded automatically by install.sh)
 engram model pull engram-1
 
 # 14 Languages: EN, ZH-CN, ZH-TW, HI, Hinglish, TA, BN, TE, ES, DE, FR, RO, JA, PT, AR (67.8 MB)

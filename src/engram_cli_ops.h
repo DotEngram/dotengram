@@ -2652,6 +2652,44 @@ static int compile_jsonl_internal_ex(
     return (rc == ENGRAM_OK) ? 0 : 1;
 }
 
+/* Zero-config `$HOME/.engram/models/engram-1*.engram.model` auto-discovery (respects ENGRAM_NO_MODEL=1) */
+static int engram_find_default_model_path(char *out_path, size_t cap) {
+    if (!out_path || cap < 16u) return 0;
+    out_path[0] = '\0';
+    const char *no_m = getenv("ENGRAM_NO_MODEL");
+    if (no_m && (strcmp(no_m, "1") == 0 || strcmp(no_m, "true") == 0)) return 0;
+    const char *env_m = getenv("ENGRAM_MODEL");
+    if (env_m && env_m[0]) {
+        FILE *ef = fopen(env_m, "rb");
+        if (ef) {
+            fclose(ef);
+            snprintf(out_path, cap, "%s", env_m);
+            return 1;
+        }
+    }
+#if defined(_WIN32)
+    const char *home = getenv("USERPROFILE");
+#else
+    const char *home = getenv("HOME");
+#endif
+    if (!home || !home[0]) return 0;
+    static const char *const CANDS[2] = {
+        "engram-1-multilingual.engram.model",
+        "engram-1.engram.model"
+    };
+    for (int i = 0; i < 2; ++i) {
+        char p[1088];
+        snprintf(p, sizeof(p), "%.900s/.engram/models/%s", home, CANDS[i]);
+        FILE *f = fopen(p, "rb");
+        if (f) {
+            fclose(f);
+            snprintf(out_path, cap, "%s", p);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int compile_jsonl_internal(
     const char *jsonl_path, const char *out_cart,
     const char *genswap_dir, const char *genswap_prefix,
@@ -2659,8 +2697,19 @@ static int compile_jsonl_internal(
     size_t *out_cart_bytes, size_t *out_active_slots,
     size_t *out_vocab_terms, uint64_t *out_published_gen
 ) {
+    char auto_m[1088], auto_kvc[1152];
+    const char *m_ptr = NULL, *kvc_ptr = NULL;
+    int use_i8 = 0;
+    if (proj_dim == 0u && engram_find_default_model_path(auto_m, sizeof(auto_m))) {
+        m_ptr = auto_m;
+        use_i8 = 1;
+        if (out_cart && out_cart[0]) {
+            snprintf(auto_kvc, sizeof(auto_kvc), "%.1100s.kvc", out_cart);
+            kvc_ptr = auto_kvc;
+        }
+    }
     return compile_jsonl_internal_ex(jsonl_path, out_cart, genswap_dir, genswap_prefix,
-                                     proj_dim, 0, NULL, NULL, quiet,
+                                     proj_dim, use_i8, kvc_ptr, m_ptr, quiet,
                                      out_cart_bytes, out_active_slots, out_vocab_terms, out_published_gen);
 }
 
@@ -2670,6 +2719,15 @@ static int cmd_compile_jsonl_u13(
     uint32_t proj_dim, int quant_int8, const char *kvec_cache_path,
     const char *egb1_model_path
 ) {
+    char auto_m[1088], auto_kvc[1152];
+    if (!egb1_model_path && proj_dim == 0u && engram_find_default_model_path(auto_m, sizeof(auto_m))) {
+        egb1_model_path = auto_m;
+        quant_int8 = 1;
+        if (!kvec_cache_path && out_cart && out_cart[0]) {
+            snprintf(auto_kvc, sizeof(auto_kvc), "%.1100s.kvc", out_cart);
+            kvec_cache_path = auto_kvc;
+        }
+    }
     return compile_jsonl_internal_ex(jsonl_path, out_cart, genswap_dir, genswap_prefix,
                                      proj_dim, quant_int8, kvec_cache_path, egb1_model_path,
                                      0, NULL, NULL, NULL, NULL);
@@ -7639,43 +7697,110 @@ static int model_sha256_eq_ci(const char *a, const char *b) {
     return 1;
 }
 
-/* Safe no-shell HTTP(S) download via curl (fork/execvp on POSIX, CreateProcessA on Win32) */
+/* Safe no-shell HTTP(S) download via curl (fork/execvp on POSIX, CreateProcessA on Win32).
+ * When HF_TOKEN is set and downloading from https://huggingface.co/, passes the header via a
+ * private temporary curl config file (0600, immediately unlinked) so tokens never appear on argv. */
 static int model_download_http(const char *url, const char *dst_tmp) {
+    char hdr_path[1152];
+    hdr_path[0] = '\0';
+    int has_hdr = 0;
+    const char *hf_tok = getenv("HF_TOKEN");
+    if (hf_tok && hf_tok[0] && strncmp(url, "https://huggingface.co/", 23u) == 0) {
+        int tok_ok = 1;
+        for (const char *p = hf_tok; *p; ++p) {
+            unsigned char c = (unsigned char)*p;
+            if (c < 0x21u || c > 0x7Eu || c == '"' || c == '\\') { tok_ok = 0; break; }
+        }
+        if (tok_ok) {
+            snprintf(hdr_path, sizeof(hdr_path), "%.1080s.hdr", dst_tmp);
+#if !defined(_WIN32)
+            int hfd = open(hdr_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (hfd >= 0) {
+                char hline[600];
+                int hn = snprintf(hline, sizeof(hline), "header = \"Authorization: Bearer %.512s\"\n", hf_tok);
+                if (hn > 0 && (size_t)hn < sizeof(hline)) {
+                    ssize_t _w = write(hfd, hline, (size_t)hn);
+                    (void)_w;
+                    has_hdr = 1;
+                }
+                close(hfd);
+                engram_secure_zero(hline, sizeof(hline));
+            }
+#else
+            FILE *hf = fopen(hdr_path, "wb");
+            if (hf) {
+                fprintf(hf, "header = \"Authorization: Bearer %.512s\"\n", hf_tok);
+                fclose(hf);
+                has_hdr = 1;
+            }
+#endif
+        }
+    }
+
+    int rc = -1;
 #if !defined(_WIN32)
     pid_t pid = fork();
-    if (pid < 0) return -1;
     if (pid == 0) {
-        char *const args[10] = {
-            (char *)"curl", (char *)"-fsSL",
-            (char *)"--connect-timeout", (char *)"5",
-            (char *)"--max-time", (char *)"60",
-            (char *)"-o", (char *)dst_tmp,
-            (char *)url, NULL
-        };
+        char *args[14];
+        int ai = 0;
+        args[ai++] = (char *)"curl";
+        args[ai++] = (char *)"-fsSL";
+        args[ai++] = (char *)"--connect-timeout";
+        args[ai++] = (char *)"10";
+        args[ai++] = (char *)"--max-time";
+        args[ai++] = (char *)"300";
+        if (has_hdr) {
+            args[ai++] = (char *)"-K";
+            args[ai++] = hdr_path;
+        }
+        args[ai++] = (char *)"-o";
+        args[ai++] = (char *)dst_tmp;
+        args[ai++] = (char *)url;
+        args[ai] = NULL;
         execvp("curl", args);
         _exit(127);
     }
-    int st = 0;
-    if (waitpid(pid, &st, 0) < 0) return -1;
-    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+    if (pid > 0) {
+        int st = 0;
+        if (waitpid(pid, &st, 0) >= 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0) rc = 0;
+    }
 #else
-    char cmdline[2560];
-    for (const char *p = url; *p; ++p) if (*p == '"' || (unsigned char)*p < 0x20u) return -1;
-    for (const char *p = dst_tmp; *p; ++p) if (*p == '"' || (unsigned char)*p < 0x20u) return -1;
-    int nw = snprintf(cmdline, sizeof(cmdline), "curl.exe -fsSL --connect-timeout 5 --max-time 60 -o \"%s\" \"%s\"", dst_tmp, url);
-    if (nw < 0 || (size_t)nw >= sizeof(cmdline)) return -1;
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
-    memset(&pi, 0, sizeof(pi));
-    if (!CreateProcessA(NULL, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return -1;
-    WaitForSingleObject(pi.hProcess, 65000u);
-    DWORD ec = 1u;
-    GetExitCodeProcess(pi.hProcess, &ec);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    return (ec == 0u) ? 0 : -1;
+    char cmdline[3200];
+    int safe = 1;
+    for (const char *p = url; *p; ++p) if (*p == '"' || (unsigned char)*p < 0x20u) safe = 0;
+    for (const char *p = dst_tmp; *p; ++p) if (*p == '"' || (unsigned char)*p < 0x20u) safe = 0;
+    if (has_hdr) {
+        for (const char *p = hdr_path; *p; ++p) if (*p == '"' || (unsigned char)*p < 0x20u) safe = 0;
+    }
+    int nw = -1;
+    if (safe) {
+        if (has_hdr) {
+            nw = snprintf(cmdline, sizeof(cmdline),
+                          "curl.exe -fsSL --connect-timeout 10 --max-time 300 -K \"%s\" -o \"%s\" \"%s\"",
+                          hdr_path, dst_tmp, url);
+        } else {
+            nw = snprintf(cmdline, sizeof(cmdline),
+                          "curl.exe -fsSL --connect-timeout 10 --max-time 300 -o \"%s\" \"%s\"",
+                          dst_tmp, url);
+        }
+    }
+    if (safe && nw > 0 && (size_t)nw < sizeof(cmdline)) {
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+        memset(&pi, 0, sizeof(pi));
+        if (CreateProcessA(NULL, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 305000u);
+            DWORD ec = 1u;
+            GetExitCodeProcess(pi.hProcess, &ec);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            if (ec == 0u) rc = 0;
+        }
+    }
 #endif
+    if (has_hdr) engram_os_unlink(hdr_path);
+    return rc;
 }
 
 static int cmd_model_cli(int sub_argc, char **sub_argv) {
@@ -7727,15 +7852,32 @@ static int cmd_model_cli(int sub_argc, char **sub_argv) {
     if (strcmp(sub, "pull") == 0) {
         double t0 = engram_os_now_ms();
         if (sub_argc < 2) {
-            fprintf(stderr, "Usage: engram model pull <pro|mini> [--url <base_url>] [--dest <dir>] [--sha256 <64-hex>]\n");
+            fprintf(stderr, "Usage: engram model pull <engram-1|engram-1-multilingual> [--url <base_url>] [--dest <dir>] [--sha256 <64-hex>]\n");
             return 1;
         }
         const char *mname = sub_argv[1];
-        const char *base_url = NULL, *dest_dir = ".", *exp_sha = NULL;
+        const char *base_url = NULL, *dest_dir = NULL, *exp_sha = NULL;
         for (int i = 2; i < sub_argc; ++i) {
             if (strcmp(sub_argv[i], "--url") == 0 && i + 1 < sub_argc) base_url = sub_argv[++i];
             else if (strcmp(sub_argv[i], "--dest") == 0 && i + 1 < sub_argc) dest_dir = sub_argv[++i];
             else if (strcmp(sub_argv[i], "--sha256") == 0 && i + 1 < sub_argc) exp_sha = sub_argv[++i];
+        }
+        char default_dest[1088];
+        if (!dest_dir || !dest_dir[0]) {
+#if defined(_WIN32)
+            const char *home = getenv("USERPROFILE");
+#else
+            const char *home = getenv("HOME");
+#endif
+            if (home && home[0]) {
+                char dot_d[1024];
+                snprintf(dot_d, sizeof(dot_d), "%.900s/.engram", home);
+                ENGRAM_MKDIR(dot_d);
+                snprintf(default_dest, sizeof(default_dest), "%.900s/.engram/models", home);
+                dest_dir = default_dest;
+            } else {
+                dest_dir = ".";
+            }
         }
 
         size_t nc = 0;
@@ -7745,7 +7887,7 @@ static int cmd_model_cli(int sub_argc, char **sub_argv) {
             if (strcmp(cat[i].name, mname) == 0) { spec = &cat[i]; break; }
         }
         if (!spec) {
-            fprintf(stderr, "model pull: unknown model '%s' (expected 'pro' or 'mini')\n", mname);
+            fprintf(stderr, "model pull: unknown model '%s' (expected 'engram-1' or 'engram-1-multilingual')\n", mname);
             return 1;
         }
         if (!exp_sha) exp_sha = spec->default_sha256;
@@ -8419,7 +8561,7 @@ static int cmd_setup_cli(const char *root_dir, int dry_run, int json_mode) {
 
     const char *gi_body =
         "# Compiled local caches & telemetry (git-commit blocks.jsonl only!)\n"
-        "*.engram\n*.bin\n*.head\n*.lease\n*.lock\nusage.bin\narchive.jsonl\n";
+        "*.engram\n*.kvc\n*.bin\n*.head\n*.lease\n*.lock\nusage.bin\narchive.jsonl\n";
     const char *hooks_body =
         "{\n"
         "  \"claude_code\": {\"hooks\": {\"UserPromptSubmit\": [{\"command\": \"engram enrich .engram/project.engram \\\"$PROMPT\\\"\"}], \"Stop\": [{\"command\": \"engram capture-hook --jsonl .engram/blocks.jsonl --cart .engram/project.engram\"}]}},\n"
@@ -8439,19 +8581,24 @@ static int cmd_setup_cli(const char *root_dir, int dry_run, int json_mode) {
     }
     free(arr);
 
+    char detected_model[1088];
+    int has_auto_model = engram_find_default_model_path(detected_model, sizeof(detected_model));
     double ms = engram_os_now_ms() - t0;
     if (json_mode) {
         printf("{\"cmd\":\"setup\",\"dir\":");
         print_json_escaped(root_dir, strlen(root_dir));
         printf(",\"dry_run\":%s,\"auto_imported_docs\":%d,\"imported_new_rules\":%zu,\"modules_mapped\":%zu,"
-               "\"active_rules\":%zu,\"cart_path\":",
-               dry_run ? "true" : "false", docs_found, imported_new, n_mods, active_rules);
+               "\"active_rules\":%zu,\"model_embedded\":%s,\"cart_path\":",
+               dry_run ? "true" : "false", docs_found, imported_new, n_mods, active_rules,
+               has_auto_model ? "true" : "false");
         print_json_escaped(cpath, strlen(cpath));
         printf(",\"harness_configs\":%s,\"wall_ms\":%.2f,\"ok\":%s}\n",
                hooks_body, ms, rc == 0 ? "true" : "false");
     } else {
-        printf("engram setup %s (%s): imported %d doc(s) (+%zu new rules), mapped %zu modules, %zu active rules -> %s (%.2f ms)\n",
-               dry_run ? "[DRY-RUN]" : "complete", root_dir, docs_found, imported_new, n_mods, active_rules, cpath, ms);
+        printf("engram setup %s (%s): imported %d doc(s) (+%zu new rules), mapped %zu modules, %zu active rules%s -> %s (%.2f ms)\n",
+               dry_run ? "[DRY-RUN]" : "complete", root_dir, docs_found, imported_new, n_mods, active_rules,
+               has_auto_model ? " [local AI model active]" : " [offline lexical mode]",
+               cpath, ms);
     }
     return rc;
 }
@@ -8460,6 +8607,10 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
     EngramBertModel mcp_bm;
     memset(&mcp_bm, 0, sizeof(mcp_bm));
     int has_model = 0;
+    char auto_mcp_m[1088];
+    if ((!model_path_opt || !model_path_opt[0]) && engram_find_default_model_path(auto_mcp_m, sizeof(auto_mcp_m))) {
+        model_path_opt = auto_mcp_m;
+    }
     if (model_path_opt && model_path_opt[0]) {
         if (engram_bert_load(model_path_opt, &mcp_bm) != 0) {
             fprintf(stderr, "mcp: failed to load neural model %s\n", model_path_opt);

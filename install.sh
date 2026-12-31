@@ -20,6 +20,10 @@ FROM_SOURCE=0
 DRY_RUN=0
 CONNECT_MODE="ask"   # ask | yes | no
 UNINSTALL_HOOKS=0
+MODEL_CHOICE="engram-1"  # engram-1 | engram-1-multilingual | none
+if [ "${ENGRAM_NO_MODEL:-0}" = "1" ]; then
+  MODEL_CHOICE="none"
+fi
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -57,6 +61,12 @@ while [ "$#" -gt 0 ]; do
     --no-hooks|--no-connect)
       CONNECT_MODE="no"
       ;;
+    --no-model)
+      MODEL_CHOICE="none"
+      ;;
+    --multilingual)
+      MODEL_CHOICE="engram-1-multilingual"
+      ;;
     --uninstall-hooks)
       UNINSTALL_HOOKS=1
       ;;
@@ -70,13 +80,15 @@ Options:
   --prefix <dir>      Install directory prefix (default: \$HOME/.local)
   --version <tag>     Release tag to download (default: latest)
   --from-source       Compile directly from local src/engram.c via \${CC:-cc}
+  --multilingual      Download 14-language model (67.8 MB) instead of English (19.7 MB)
+  --no-model          Skip downloading the optional local AI recall model
   --connect, --yes    Auto-scan installed coding CLIs and connect local hooks
   --no-hooks          Install binary only (do not scan or touch AI tool configs)
   --uninstall-hooks   Cleanly remove DotEngram hooks/plugins from AI tool configs
   --dry-run           Print detected platform and plan without writing any files
   -h, --help          Show this help message
 
-Environment: PREFIX, CC, ENGRAM_VERSION
+Environment: PREFIX, CC, ENGRAM_VERSION, ENGRAM_NO_MODEL, HF_TOKEN
 EOF
       exit 0
       ;;
@@ -716,6 +728,7 @@ if [ "${DRY_RUN}" -eq 1 ]; then
   echo "  target_bin:   ${PREFIX}/bin/engram"
   echo "  release_url:  ${BIN_URL}"
   echo "  sha256_url:   ${SHA_URL}"
+  echo "  local_model:  ${MODEL_CHOICE} (saved to \$HOME/.engram/models; skip with --no-model)"
   echo "  hook_wiring:  ${CONNECT_MODE} (interactive prompt unless --connect or --no-hooks)"
   if [ "${FROM_SOURCE}" -eq 1 ] || [ -f "${SRC_C}" ]; then
     echo "  source_path:  ${SRC_C}"
@@ -781,6 +794,38 @@ trap - EXIT
 echo ""
 echo "✓ Installed engram (${INSTALLED_VIA}) → ${PREFIX}/bin/engram"
 "${PREFIX}/bin/engram" --version
+
+# Default local recall model download (SHA-256 verified, Apache-2.0, CPU-only; skip with --no-model)
+if [ "${MODEL_CHOICE}" != "none" ]; then
+  MODEL_DIR="${HOME}/.engram/models"
+  MODEL_FILE="${MODEL_DIR}/${MODEL_CHOICE}.engram.model"
+  if [ "${MODEL_CHOICE}" = "engram-1-multilingual" ]; then
+    MODEL_SHA="bff7d6679c57d02257e760c82dff3e8113b966f0b11c746d763e552ae67d8eeb"
+    MODEL_SIZE="67.8 MB"
+  else
+    MODEL_SHA="5eab88b7d4c114fc716df5021b73214af18b91e62de4ded99d31c6ac4ad08ba6"
+    MODEL_SIZE="19.7 MB"
+  fi
+  mkdir -p "${MODEL_DIR}"
+  EXISTING_SHA=""
+  if [ -f "${MODEL_FILE}" ]; then
+    EXISTING_SHA="$(sha256_file "${MODEL_FILE}")"
+  fi
+  if [ -n "${EXISTING_SHA}" ] && [ "${EXISTING_SHA}" = "${MODEL_SHA}" ]; then
+    echo "✓ Local model ${MODEL_CHOICE} already verified → ${MODEL_FILE}"
+  else
+    echo ""
+    echo "Downloading local recall model ${MODEL_CHOICE} (${MODEL_SIZE}, Apache-2.0, CPU-only)..."
+    if "${PREFIX}/bin/engram" model pull "${MODEL_CHOICE}" --dest "${MODEL_DIR}" >/dev/null 2>&1; then
+      echo "✓ Verified local model ${MODEL_CHOICE} → ${MODEL_FILE}"
+    else
+      echo "  Note: Could not download ${MODEL_CHOICE} right now (offline or private preview)."
+      echo "        Offline fast-path still works immediately; pull anytime with: engram model pull ${MODEL_CHOICE}"
+    fi
+  fi
+else
+  echo "Skipped local model download (--no-model; offline fast-path ready)."
+fi
 
 # Optional, transparent AI tool auto-connection (never silent in non-interactive shells)
 SHOULD_CONNECT=0
