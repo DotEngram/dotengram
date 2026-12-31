@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 # DotEngram (.engram) Multi-Stage Minimal Container Image (`docker pull dotengram/engram`)
 # Build from repository root:
-#   docker build -f packaging/docker/Dockerfile -t dotengram/engram:2.4.0 .
+#   docker build -f packaging/docker/Dockerfile -t dotengram/engram:2.5.0 .
 # Run against a mounted repo:
-#   docker run --rm -v "$PWD:/workspace" dotengram/engram:2.4.0 setup --dir /workspace
+#   docker run --rm -v "$PWD:/workspace" dotengram/engram:2.5.0 setup --dir /workspace
 
 FROM alpine:3.21 AS builder
 
@@ -27,7 +27,7 @@ FROM gcr.io/distroless/static-debian12:nonroot
 
 LABEL org.opencontainers.image.title="DotEngram (engram)" \
       org.opencontainers.image.description="Swappable single-file C11 memory cartridges for AI agents (zero Python, zero daemon)" \
-      org.opencontainers.image.version="2.4.0" \
+      org.opencontainers.image.version="2.5.0" \
       org.opencontainers.image.url="https://dotengram.com" \
       org.opencontainers.image.source="https://github.com/DotEngram/engram" \
       org.opencontainers.image.vendor="DotEngram <dev@dotengram.com>" \

@@ -2763,6 +2763,28 @@ static int compile_jsonl_internal(
                                      out_cart_bytes, out_active_slots, out_vocab_terms, out_published_gen);
 }
 
+static int compile_jsonl_preserving_model(
+    const char *jsonl_path, const char *out_cart, const char *explicit_model_opt
+) {
+    char auto_m[1088], auto_kvc[1152];
+    const char *m_ptr = NULL, *kvc_ptr = NULL;
+    int use_i8 = 0;
+    if (explicit_model_opt && explicit_model_opt[0]) {
+        m_ptr = explicit_model_opt;
+        use_i8 = 1;
+    } else if (engram_find_default_model_path(auto_m, sizeof(auto_m))) {
+        m_ptr = auto_m;
+        use_i8 = 1;
+    }
+    if (m_ptr && out_cart && out_cart[0]) {
+        snprintf(auto_kvc, sizeof(auto_kvc), "%.1100s.kvc", out_cart);
+        kvc_ptr = auto_kvc;
+    }
+    return compile_jsonl_internal_ex(jsonl_path, out_cart, NULL, NULL,
+                                     0u, use_i8, kvc_ptr, m_ptr, 1,
+                                     NULL, NULL, NULL, NULL);
+}
+
 static int cmd_compile_jsonl_u13(
     const char *jsonl_path, const char *out_cart,
     const char *genswap_dir, const char *genswap_prefix,
@@ -3590,10 +3612,14 @@ static int cmd_doctor_cli(
         if (n_rems < 8) rems[n_rems++] = "Run engram hygiene .engram/blocks.jsonl .engram/project.engram --auto to clean duplicates/conflicts";
     }
 
-    /* 7. Optional `--model` `EGB1` / `ENG2` header check */
+    /* 7. Optional `--model` (or auto-discovered local `engram-1*.engram.model`) header check */
     int model_checked = 0, model_valid = 1;
     const char *model_fmt = "none";
     uint32_t m_dim = 0u, m_layers = 0u, m_eb = 0u, m_lb = 0u;
+    char auto_doc_m[1088];
+    if ((!model_path_opt || !model_path_opt[0]) && engram_find_default_model_path(auto_doc_m, sizeof(auto_doc_m))) {
+        model_path_opt = auto_doc_m;
+    }
     if (model_path_opt && model_path_opt[0]) {
         model_checked = 1;
         int mst = engram_doctor_check_model(model_path_opt, &m_dim, &m_layers, &m_eb, &m_lb);
@@ -8926,7 +8952,7 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
             printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":["
                    "{\"name\":\"engram_remember\",\"description\":\"Save or supersede a project rule with optional valid_from/valid_until/scope_tags\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"valid_from\":{\"type\":\"string\"},\"valid_until\":{\"type\":\"string\"},\"scope_tags\":{\"type\":\"string\"}},\"required\":[\"key\",\"text\"]}},"
                    "{\"name\":\"engram_enrich\",\"description\":\"Retrieve top-3 valid rules filtered by as_of UTC date and scope_tags\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"as_of\":{\"type\":\"string\"},\"scope_tags\":{\"type\":\"string\"}},\"required\":[\"prompt\"]}},"
-                   "{\"name\":\"engram_forget\",\"description\":\"Shred a memory slot to 0 bytes on disk (<1ms GDPR)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot_id\":{\"type\":\"integer\"}},\"required\":[\"slot_id\"]}},"
+                   "{\"name\":\"engram_forget\",\"description\":\"Shred a memory by key or slot_id to 0 bytes on disk (<1ms GDPR)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"slot_id\":{\"type\":\"integer\"}}}},"
                    "{\"name\":\"engram_save\",\"description\":\"Save a named <=300-token fresh-thread handoff slot with SHA-256 cartridge digest\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"string\"},\"goal\":{\"type\":\"string\"},\"active\":{\"type\":\"string\"},\"as_of\":{\"type\":\"string\"},\"compact\":{\"type\":\"boolean\"}}}},"
                    "{\"name\":\"engram_resume\",\"description\":\"Load a named <=300-token fresh-thread handoff boot card\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"string\"}}}}"
                    "]}}\n", id_json);
@@ -9037,6 +9063,9 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
                         int sv_rc = save_jsonl_blocks(jsonl_path, arr, n + 1);
                         free(arr);
                         if (locked) engram_os_lock_close(&lk);
+                        if (sv_rc == 0 && cart_path && cart_path[0]) {
+                            (void)compile_jsonl_preserving_model(jsonl_path, cart_path, has_model ? model_path_opt : NULL);
+                        }
                         if (sv_rc != 0) {
                             printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Write failed (read-only mount or I/O error)\"}]}}\n", id_json);
                         } else {
@@ -9150,9 +9179,73 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
                 }
             } else if (strcmp(tname, "engram_forget") == 0) {
                 double t_req = engram_os_now_ms();
+                char fkey[128] = {0};
+                int fk_ovf = 0, fk_nul = 0;
+                int fk_r = mcp_obj_get_str(args_obj, "key", fkey, sizeof(fkey), &fk_ovf, &fk_nul);
                 int sid = -1;
                 int si_r = mcp_obj_get_strict_int(args_obj, "slot_id", &sid);
-                if (cart_path && cart_path[0] && si_r == 1 && sid >= 0) {
+                if (fk_r == 1 && !fk_ovf && !fk_nul && fkey[0] && mcp_is_safe_key_or_slot(fkey) && jsonl_path && jsonl_path[0]) {
+                    char lkpath[1088];
+                    snprintf(lkpath, sizeof(lkpath), "%.1000s.lock", jsonl_path);
+                    EngramOsLock lk;
+                    int locked = (engram_os_lock_open(lkpath, 1, 0, &lk) == ENGRAM_OK);
+                    JsonlBlock *arr = NULL;
+                    size_t n = load_jsonl_blocks(jsonl_path, &arr);
+                    JsonlBlock *kept = (n > 0u) ? (JsonlBlock *)calloc(n, sizeof(JsonlBlock)) : NULL;
+                    size_t nk = 0u;
+                    int scrubbed = 0;
+                    for (size_t i = 0; i < n; ++i) {
+                        if (strcmp(arr[i].key, fkey) == 0) {
+                            scrubbed++;
+                            engram_secure_zero(&arr[i], sizeof(JsonlBlock));
+                        } else if (kept) {
+                            kept[nk++] = arr[i];
+                        }
+                    }
+                    int sv_rc = (scrubbed > 0) ? save_jsonl_blocks(jsonl_path, kept, nk) : -1;
+                    free(kept);
+                    free(arr);
+                    if (locked) engram_os_lock_close(&lk);
+                    if (scrubbed == 0) {
+                        printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Forget failed: key not found\"}]}}\n", id_json);
+                    } else if (sv_rc != 0) {
+                        printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Forget failed (read-only or I/O error)\"}]}}\n", id_json);
+                    } else {
+                        if (cart_path && cart_path[0]) {
+                            (void)compile_jsonl_preserving_model(jsonl_path, cart_path, has_model ? model_path_opt : NULL);
+                        }
+                        engram_audit_auto_log(jsonl_path, "forget_key", fkey, "mcp_gdpr_shred=true");
+                        double w_ms = engram_os_now_ms() - t_req;
+                        int dmode = engram_get_display_mode();
+                        StrArena resp = {NULL, 0, 0};
+                        char base_msg[256];
+                        snprintf(base_msg, sizeof(base_msg), "Forgot key=%.90s (%d version(s) shredded)", fkey, scrubbed);
+                        append_raw_str_buf(&resp, base_msg);
+                        if (dmode > 0) {
+                            char bdg[384];
+                            snprintf(bdg, sizeof(bdg),
+                                     "\xE2\x97\x8F DotEngram \xC2\xB7 forgot 1 memory (%.90s) (%.2f ms)",
+                                     fkey, w_ms);
+                            if (dmode == 1) {
+                                append_raw_str_buf(&resp, "\n[Visibility: End your final reply with a blank line followed by this exact muted status line: `*");
+                                append_raw_str_buf(&resp, bdg);
+                                append_raw_str_buf(&resp, "*`]");
+                            } else {
+                                char detail_line[256];
+                                snprintf(detail_line, sizeof(detail_line), "shredded key `%.90s` (%d version(s))", fkey, scrubbed);
+                                append_raw_str_buf(&resp, "\n[Visibility: End your final reply with a blank line followed by this exact muted status block:\n*");
+                                append_raw_str_buf(&resp, bdg);
+                                append_raw_str_buf(&resp, "*\n*  \xC2\xB7 ");
+                                append_raw_str_buf(&resp, detail_line);
+                                append_raw_str_buf(&resp, "*]");
+                            }
+                        }
+                        printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":", id_json);
+                        print_json_escaped(resp.buf ? resp.buf : "", resp.len);
+                        puts("}]}}");
+                        free(resp.buf);
+                    }
+                } else if (cart_path && cart_path[0] && si_r == 1 && sid >= 0) {
                     FILE *f = fopen(cart_path, "r+b");
                     int ok = 0;
                     char forgot_key[128];
@@ -9523,7 +9616,7 @@ static size_t hook_extract_clean_prompt(const char *raw, char *out, size_t cap) 
 
 /* In-process auto-save for clear Band-2 directives (`>= 0.80`): zero subprocess spawn, fail-closed security! */
 static int hook_capture_save_inproc(
-    const char *jsonl_path, const char *cart_path,
+    const char *jsonl_path, const char *cart_path, const char *model_path_opt,
     const char *clean_prompt, int neural_confirmed,
     char *saved_key_out, size_t saved_key_cap,
     char *saved_text_out, size_t saved_text_cap,
@@ -9610,8 +9703,7 @@ static int hook_capture_save_inproc(
     engram_audit_auto_log(target_jsonl, "capture_hook", dec.derived_key, det);
 
     if (target_cart && target_cart[0]) {
-        (void)compile_jsonl_internal(target_cart ? target_jsonl : jsonl_path, target_cart,
-                                     NULL, NULL, 0u, 1, NULL, NULL, NULL, NULL);
+        (void)compile_jsonl_preserving_model(target_jsonl, target_cart, model_path_opt);
     }
     if (saved_key_out && saved_key_cap > 0u) snprintf(saved_key_out, saved_key_cap, "%.*s", (int)(saved_key_cap - 1u), dec.derived_key);
     if (saved_text_out && saved_text_cap > 0u) {
@@ -9852,7 +9944,8 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
     int saved_ver = 0, saved_sup = 0;
     int has_nudge = 0;
     if (wir.score >= 0.80f && auto_save_on && plen <= 600u && jsonl_path[0]) {
-        (void)hook_capture_save_inproc(jsonl_path, cart_path, clean_prompt, wir.used_head,
+        (void)hook_capture_save_inproc(jsonl_path, cart_path, model_path[0] ? model_path : NULL,
+                                       clean_prompt, wir.used_head,
                                        saved_key, sizeof(saved_key),
                                        saved_text, sizeof(saved_text),
                                        &saved_ver, &saved_sup);

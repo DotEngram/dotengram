@@ -484,26 +484,51 @@ def merge_gemini_pre_invocation(path: Path) -> str:
         data, existed = load_json_safe(path)
     except Exception as exc:
         return f"skipped ({path}: invalid JSON: {exc})"
-    pre = data.setdefault("PreInvocation", [])
-    if not isinstance(pre, list):
-        return f"skipped ({path}: unexpected PreInvocation structure)"
+    if not isinstance(data, dict):
+        return f"skipped ({path}: expected JSON object)"
+
+    def has_any_dotengram(obj) -> bool:
+        if isinstance(obj, dict):
+            if "dotengram-memory" in obj and isinstance(obj["dotengram-memory"], dict):
+                pre_list = obj["dotengram-memory"].get("PreInvocation", [])
+                if isinstance(pre_list, list) and any(is_dotengram_entry(x) for x in pre_list):
+                    return True
+            for v in obj.values():
+                if isinstance(v, list) and any(is_dotengram_entry(x) for x in v):
+                    return True
+                if isinstance(v, dict):
+                    pre_l = v.get("PreInvocation", [])
+                    if isinstance(pre_l, list) and any(is_dotengram_entry(x) for x in pre_l):
+                        return True
+        return False
 
     if action == "connect":
-        if any(is_dotengram_entry(item) for item in pre):
+        if has_any_dotengram(data):
             return f"already connected ({path})"
-        pre.append({"command": hook_cmd, "timeout": 5})
+        data["dotengram-memory"] = {
+            "PreInvocation": [
+                {"type": "command", "command": hook_cmd, "timeout": 5}
+            ]
+        }
         save_json_with_backup(path, data, existed)
         return f"connected ({path})"
     else:
         if not existed:
             return ""
-        new_pre = [item for item in pre if not is_dotengram_entry(item)]
-        if len(new_pre) == len(pre):
+        changed = False
+        if "dotengram-memory" in data:
+            data.pop("dotengram-memory", None)
+            changed = True
+        if isinstance(data.get("PreInvocation"), list):
+            new_pre = [item for item in data["PreInvocation"] if not is_dotengram_entry(item)]
+            if len(new_pre) != len(data["PreInvocation"]):
+                changed = True
+                if new_pre:
+                    data["PreInvocation"] = new_pre
+                else:
+                    data.pop("PreInvocation", None)
+        if not changed:
             return ""
-        if new_pre:
-            data["PreInvocation"] = new_pre
-        else:
-            data.pop("PreInvocation", None)
         save_json_with_backup(path, data, existed)
         return f"disconnected ({path})"
 
@@ -776,10 +801,14 @@ if [ "${MODEL_CHOICE}" != "none" ]; then
   else
     echo ""
     echo "Downloading local AI model ${MODEL_CHOICE} (${MODEL_SIZE})..."
-    if "${PREFIX}/bin/engram" model pull "${MODEL_CHOICE}" --dest "${MODEL_DIR}" >/dev/null 2>&1; then
+    PULL_ERR=""
+    if PULL_ERR="$("${PREFIX}/bin/engram" model pull "${MODEL_CHOICE}" --dest "${MODEL_DIR}" 2>&1)"; then
       echo "✓ Verified local model ${MODEL_CHOICE} → ${MODEL_FILE}"
     else
       echo "  Note: Could not download ${MODEL_CHOICE} right now (no internet or private preview)."
+      if [ -n "${PULL_ERR}" ]; then
+        echo "        Details: $(printf '%s' "${PULL_ERR}" | head -n 1)"
+      fi
       echo "        Pull it anytime with: engram model pull ${MODEL_CHOICE}"
     fi
   fi
@@ -826,4 +855,12 @@ elif [ "${CONNECT_MODE}" = "no" ]; then
 fi
 
 echo ""
+case ":${PATH}:" in
+  *":${PREFIX}/bin:"*) ;;
+  *)
+    echo "Note: ${PREFIX}/bin is not on your PATH yet. Add it with:"
+    echo "  export PATH=\"${PREFIX}/bin:\$PATH\""
+    echo ""
+    ;;
+esac
 echo "Next step: cd your-project && engram setup"

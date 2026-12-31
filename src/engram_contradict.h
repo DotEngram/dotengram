@@ -449,6 +449,42 @@ static inline void econ_extract_feat(const char *txt, size_t len, EconDocFeat *f
     memset(f, 0, sizeof(*f));
     if (!txt || len == 0u) return;
 
+    /* Strip imported provenance header (`CLAUDE.md | Rules | ...`, `src/foo.py | ...`)
+     * so unrelated rules from the same source file don't collide on filename tokens! */
+    {
+        size_t scan_lim = (len < 120u) ? len : 120u;
+        size_t first_pipe = 0u;
+        for (size_t k = 1u; k + 2u < scan_lim; ++k) {
+            if (txt[k] == ' ' && txt[k + 1u] == '|' && txt[k + 2u] == ' ') {
+                first_pipe = k;
+                break;
+            }
+        }
+        if (first_pipe >= 3u) {
+            int looks_like_src = 0;
+            for (size_t k = 0u; k < first_pipe; ++k) {
+                if (txt[k] == '/' || (txt[k] == '.' && k + 2u <= first_pipe && isalpha((unsigned char)txt[k + 1u]))) {
+                    looks_like_src = 1;
+                    break;
+                }
+            }
+            if (looks_like_src) {
+                size_t skip = first_pipe + 3u;
+                /* Allow one optional section header (`CLAUDE.md | Rules | <body...>`) */
+                for (size_t k = skip + 1u; k + 2u < scan_lim; ++k) {
+                    if (txt[k] == ' ' && txt[k + 1u] == '|' && txt[k + 2u] == ' ') {
+                        skip = k + 3u;
+                        break;
+                    }
+                }
+                if (skip < len && (len - skip) >= 4u) {
+                    txt += skip;
+                    len -= skip;
+                }
+            }
+        }
+    }
+
     char low[1024];
     size_t m = (len < sizeof(low) - 1u) ? len : (sizeof(low) - 1u);
     for (size_t i = 0; i < m; ++i) low[i] = (char)tolower((unsigned char)txt[i]);
@@ -664,7 +700,7 @@ static inline float engram_contradict_score_pair_ex(
         if (reason_out) *reason_out = "exact_key_supersede";
         return 0.0f;
     }
-    if (old_key && new_key && strncmp(old_key, "map_", 4) == 0 && strncmp(new_key, "map_", 4) == 0) {
+    if ((old_key && strncmp(old_key, "map_", 4) == 0) || (new_key && strncmp(new_key, "map_", 4) == 0)) {
         if (reason_out) *reason_out = "structural_map_blocks";
         return 0.0f;
     }

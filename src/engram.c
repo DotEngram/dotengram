@@ -2685,25 +2685,31 @@ int main(int argc, char **argv) {
             printf("{\"cmd\":\"remember\",\"ok\":false,\"error\":\"missing_arguments\"}\n");
             return 2;
         }
-        const char *jpath = argv[2];
-        const char *key_s = NULL, *text_s = NULL, *cart_s = NULL;
+        int shorthand_flags = (argv[2][0] == '-' && argv[2][1] == '-');
+        const char *jpath = shorthand_flags ? ".engram/blocks.jsonl" : argv[2];
+        const char *key_s = NULL, *text_s = NULL, *cart_s = shorthand_flags ? ".engram/project.engram" : NULL;
         const char *src_s = "-", *dir_s = "-", *br_s = "-";
         const char *vf_s = NULL, *vu_s = NULL, *sc_s = NULL;
-        int flag_mode = 0;
-        for (int i = 3; i < argc; ++i) {
-            if (strcmp(argv[i], "--key") == 0 || strcmp(argv[i], "--text") == 0 || strcmp(argv[i], "--cart") == 0) {
-                flag_mode = 1;
-                break;
+        int flag_mode = shorthand_flags ? 1 : 0;
+        int start_i = shorthand_flags ? 2 : 3;
+        if (!flag_mode) {
+            for (int i = start_i; i < argc; ++i) {
+                if (strcmp(argv[i], "--key") == 0 || strcmp(argv[i], "--text") == 0 ||
+                    strcmp(argv[i], "--cart") == 0 || strcmp(argv[i], "--jsonl") == 0) {
+                    flag_mode = 1;
+                    break;
+                }
             }
         }
         const char *pos_args[8];
         int n_pos = 0;
-        for (int i = 3; i < argc; ++i) {
+        for (int i = start_i; i < argc; ++i) {
             const char *a = argv[i];
             if (a[0] == '-' && a[1] != '\0') {
                 /* Strict fail-closed flag validation: reject unknown flags or missing/flag-like values! */
                 int is_known = (
-                    strcmp(a, "--key") == 0 || strcmp(a, "--text") == 0 || strcmp(a, "--cart") == 0 ||
+                    strcmp(a, "--key") == 0 || strcmp(a, "--text") == 0 ||
+                    strcmp(a, "--cart") == 0 || strcmp(a, "--jsonl") == 0 ||
                     strcmp(a, "--valid-from") == 0 || strcmp(a, "--valid-until") == 0 ||
                     strcmp(a, "--scope") == 0 || strcmp(a, "--source") == 0 ||
                     strcmp(a, "--dir") == 0 || strcmp(a, "--branch") == 0
@@ -2724,6 +2730,7 @@ int main(int argc, char **argv) {
                 if (strcmp(a, "--key") == 0) key_s = val;
                 else if (strcmp(a, "--text") == 0) text_s = val;
                 else if (strcmp(a, "--cart") == 0) cart_s = val;
+                else if (strcmp(a, "--jsonl") == 0) jpath = val;
                 else if (strcmp(a, "--valid-from") == 0) vf_s = val;
                 else if (strcmp(a, "--valid-until") == 0) vu_s = val;
                 else if (strcmp(a, "--scope") == 0) sc_s = val;
@@ -2733,6 +2740,9 @@ int main(int argc, char **argv) {
             } else {
                 if (n_pos < 8) pos_args[n_pos++] = a;
             }
+        }
+        if (shorthand_flags && strcmp(jpath, ".engram/blocks.jsonl") == 0) {
+            (void)ENGRAM_MKDIR(".engram");
         }
         if (flag_mode) {
             /* Optional `[cart.engram]` positional arg right after `<blocks.jsonl>` in flag mode */
@@ -2859,6 +2869,10 @@ int main(int argc, char **argv) {
                         return 2;
                     }
                 }
+            }
+            if (!j_p && k_p && k_p[0]) {
+                j_p = ".engram/blocks.jsonl";
+                if (!c_p) c_p = ".engram/project.engram";
             }
             if (!j_p || !k_p || !k_p[0]) {
                 printf("{\"cmd\":\"forget\",\"ok\":false,\"error\":\"missing_jsonl_or_key\"}\n");

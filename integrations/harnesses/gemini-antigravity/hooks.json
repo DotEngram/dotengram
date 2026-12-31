@@ -1,7 +1,8 @@
 {
-  "hooks": {
+  "dotengram-memory": {
     "PreInvocation": [
       {
+        "type": "command",
         "command": "engram hook",
         "timeout": 5
       }
