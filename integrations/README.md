@@ -12,13 +12,13 @@ Drop-in, MIT-licensed, zero-dependency integrations so **Claude Code**, **OpenCo
   - Copy `dotengram.js` into `~/.config/opencode/plugins/` (global) or `.opencode/plugins/` (per repo).
   - Works immediately on every prompt — zero tool calls, automatic cartridge discovery (`.engram/project.engram` and `~/.engram/me.engram`).
 - **Gemini / Antigravity / T3 Code (`integrations/harnesses/gemini-antigravity/hooks.json`):**
-  - Copy `integrations/hooks/engram-hook.py` to `~/.engram/hooks/engram-hook.py` and `hooks.json` to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (per repo).
+  - Copy `hooks.json` to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (per repo). Runs `engram hook` directly (~4 ms, zero Python).
   - Fires automatically before every turn across both Gemini CLI and T3 Code.
 - **OpenAI Codex CLI (`integrations/harnesses/codex/hooks.json`):**
-  - Copy `integrations/hooks/engram-hook.py` to `~/.engram/hooks/engram-hook.py` and `hooks.json` to `~/.codex/hooks.json`.
+  - Copy `hooks.json` to `~/.codex/hooks.json`. Runs `engram hook` directly (~4 ms, zero Python).
   - **One-time safe approval:** Open `codex`, run `/hooks` once to approve your `~/.codex/hooks.json`, and exit. After that, Codex auto-fires DotEngram in normal safe mode (including inside T3 Code Codex threads).
 - **Claude Code (`integrations/harnesses/claude-code/`):**
-  - Copy `settings.hooks.json` hooks into `.claude/settings.json` (`UserPromptSubmit` automatic recall + `Stop` session capture).
+  - Copy `settings.hooks.json` hooks into `.claude/settings.json` (`UserPromptSubmit` → `engram hook`, `Stop` → `engram capture-hook`).
   - Copy `commands/engram-save.md` & `commands/engram-resume.md` into `.claude/commands/` for `/engram-save` & `/engram-resume`.
 - **Cursor / Windsurf (`integrations/harnesses/cursor-windsurf/mcp.json`):**
   - Drop into `.cursor/mcp.json` for local stdio MCP (optionally add `"--model", ".engram/engram-1.engram.model"` for local neural recall).

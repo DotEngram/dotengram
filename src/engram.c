@@ -2244,6 +2244,15 @@ int main(int argc, char **argv) {
         }
         return cmd_hygiene_cli(jsonl_p, cart_p, repo_d, dry_run, auto_apply, archive_days, as_of_s, restore_k, usage_p);
     }
+    if (strcmp(argv[1], "hook") == 0) {
+        const char *cart_p = NULL, *jsonl_p = NULL, *model_p = NULL;
+        for (int i = 2; i < argc; ++i) {
+            if (strcmp(argv[i], "--cart") == 0 && i + 1 < argc) cart_p = argv[++i];
+            else if (strcmp(argv[i], "--jsonl") == 0 && i + 1 < argc) jsonl_p = argv[++i];
+            else if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) model_p = argv[++i];
+        }
+        return cmd_hook_cli(cart_p, jsonl_p, model_p);
+    }
     if (strcmp(argv[1], "capture-hook") == 0) {
         const char *jsonl_p = NULL, *cart_p = NULL, *pending_p = NULL;
         int dry_run = 0, stage_mode = 0, neural_confirmed = 0;

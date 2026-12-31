@@ -9179,4 +9179,622 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
     return 0;
 }
 
+/* =========================================================================
+ * 10. `engram hook` — Native Zero-Python Universal Harness Hook (~4 ms E2E!)
+ *
+ * Reads Claude Code / Codex (`UserPromptSubmit`) or Gemini / Antigravity / T3 Code
+ * (`PreInvocation`) JSON from stdin, runs adaptive 20M neural recall + 3-band
+ * write-intent auto-save in-process (0 subprocesses, 0 Python, 0 telemetry),
+ * and emits the exact harness JSON contract to stdout (always fails open `{}`).
+ * ========================================================================= */
+
+static int hook_file_exists(const char *path) {
+    if (!path || !path[0]) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+static int hook_dir_exists(const char *path) {
+    if (!path || !path[0]) return 0;
+#if defined(_WIN32)
+    DWORD attr = GetFileAttributesA(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) ? 1 : 0;
+#else
+    struct stat st;
+    return (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
+#endif
+}
+
+static int hook_find_cartridge(const char *cwd, const char *cart_opt, char *out, size_t cap) {
+    if (!out || cap < 16u) return 0;
+    out[0] = '\0';
+    if (cart_opt && cart_opt[0] && hook_file_exists(cart_opt)) {
+        snprintf(out, cap, "%s", cart_opt);
+        return 1;
+    }
+    const char *env_c = getenv("ENGRAM_CARTRIDGE");
+    if (env_c && env_c[0] && hook_file_exists(env_c)) {
+        snprintf(out, cap, "%s", env_c);
+        return 1;
+    }
+    char cur[1024];
+    cur[0] = '\0';
+    if (cwd && cwd[0]) {
+        snprintf(cur, sizeof(cur), "%.960s", cwd);
+    } else {
+#if defined(_WIN32)
+        if (GetCurrentDirectoryA((DWORD)(sizeof(cur) - 1u), cur) == 0) snprintf(cur, sizeof(cur), ".");
+#else
+        if (!getcwd(cur, sizeof(cur))) snprintf(cur, sizeof(cur), ".");
+#endif
+    }
+    /* Strip trailing slash unless root */
+    size_t clen = strlen(cur);
+    while (clen > 1u && (cur[clen - 1u] == '/' || cur[clen - 1u] == '\\')) cur[--clen] = '\0';
+
+    for (int depth = 0; depth < 32 && cur[0]; ++depth) {
+        char cand[1088];
+        snprintf(cand, sizeof(cand), "%.980s/.engram/project.engram", cur);
+        if (hook_file_exists(cand)) {
+            snprintf(out, cap, "%s", cand);
+            return 1;
+        }
+        char gitd[1088];
+        snprintf(gitd, sizeof(gitd), "%.980s/.git", cur);
+        if (hook_dir_exists(gitd) || hook_file_exists(gitd)) break;
+
+        char *sl = strrchr(cur, '/');
+        char *bs = strrchr(cur, '\\');
+        char *sep = (bs && (!sl || bs > sl)) ? bs : sl;
+        if (!sep || sep == cur) break;
+#if defined(_WIN32)
+        if (sep == cur + 2 && cur[1] == ':') break;
+#endif
+        *sep = '\0';
+    }
+
+#if defined(_WIN32)
+    const char *home = getenv("USERPROFILE");
+#else
+    const char *home = getenv("HOME");
+#endif
+    if (home && home[0]) {
+        char me_c[1088];
+        snprintf(me_c, sizeof(me_c), "%.960s/.engram/me.engram", home);
+        if (hook_file_exists(me_c)) {
+            snprintf(out, cap, "%s", me_c);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void hook_derive_jsonl_path(const char *cart_path, const char *jsonl_opt, char *out, size_t cap) {
+    if (!out || cap < 16u) return;
+    out[0] = '\0';
+    if (jsonl_opt && jsonl_opt[0]) {
+        snprintf(out, cap, "%s", jsonl_opt);
+        return;
+    }
+    if (!cart_path || !cart_path[0]) return;
+    const char *sl = strrchr(cart_path, '/');
+    const char *bs = strrchr(cart_path, '\\');
+    const char *sep = (bs && (!sl || bs > sl)) ? bs : sl;
+    const char *base = sep ? (sep + 1) : cart_path;
+    const char *fname = (strcmp(base, "me.engram") == 0) ? "me.jsonl" : "blocks.jsonl";
+    if (sep) {
+        size_t dlen = (size_t)(sep - cart_path);
+        if (dlen + 20u < cap) {
+            memcpy(out, cart_path, dlen);
+            snprintf(out + dlen, cap - dlen, "/%s", fname);
+            return;
+        }
+    }
+    snprintf(out, cap, "%s", fname);
+}
+
+static const char *hook_find_ci(const char *hay, const char *needle) {
+    size_t nl = strlen(needle);
+    if (nl == 0u) return hay;
+    for (const char *p = hay; *p; ++p) {
+        size_t k = 0;
+        while (k < nl && p[k] && tolower((unsigned char)p[k]) == tolower((unsigned char)needle[k])) k++;
+        if (k == nl) return p;
+    }
+    return NULL;
+}
+
+/* Extract clean user text: unwrap <user_request>...</user_request> and strip [Attached image ...] footers */
+static size_t hook_extract_clean_prompt(const char *raw, char *out, size_t cap) {
+    if (!raw || !out || cap < 2u) { if (out && cap > 0u) out[0] = '\0'; return 0u; }
+    const char *s = raw;
+    size_t n = strlen(raw);
+
+    const char *u1 = hook_find_ci(raw, "<user_request>");
+    if (u1) {
+        u1 += 14u;
+        const char *u2 = hook_find_ci(u1, "</user_request>");
+        if (u2 && u2 >= u1) {
+            s = u1;
+            n = (size_t)(u2 - u1);
+        }
+    }
+    /* Copy while skipping `[Attached image ...]` brackets */
+    size_t w = 0u;
+    size_t i = 0u;
+    while (i < n && w + 1u < cap) {
+        if (i + 15u <= n && memcmp(s + i, "[Attached image", 15u) == 0) {
+            while (i < n && s[i] != ']') i++;
+            if (i < n && s[i] == ']') i++;
+            continue;
+        }
+        out[w++] = s[i++];
+    }
+    out[w] = '\0';
+    /* Trim leading/trailing whitespace */
+    size_t start = 0u;
+    while (start < w && isspace((unsigned char)out[start])) start++;
+    while (w > start && isspace((unsigned char)out[w - 1u])) w--;
+    size_t flen = w - start;
+    if (start > 0u && flen > 0u) memmove(out, out + start, flen);
+    out[flen] = '\0';
+    return flen;
+}
+
+/* In-process auto-save for clear Band-2 directives (`>= 0.80`): zero subprocess spawn, fail-closed security! */
+static int hook_capture_save_inproc(
+    const char *jsonl_path, const char *cart_path,
+    const char *clean_prompt, int neural_confirmed,
+    char *saved_key_out, size_t saved_key_cap
+) {
+    if (saved_key_out && saved_key_cap > 0u) saved_key_out[0] = '\0';
+    if (!jsonl_path || !jsonl_path[0] || !clean_prompt || !clean_prompt[0]) return 0;
+
+    EngramCaptureDecision dec = engram_capture_evaluate_ex(clean_prompt, neural_confirmed);
+    if (dec.blocked_sec) {
+        engram_audit_auto_log(jsonl_path, "capture_blocked_sec", jsonl_path, dec.reason);
+        return 0;
+    }
+    if (!dec.should_capture) return 0;
+
+    int next_ver = 1, superseded_cnt = 0;
+    int64_t vf = 0, vu = 0;
+    char norm_scope[ENGRAM_MAX_SCOPE_BYTES];
+    norm_scope[0] = '\0';
+    EngramProseCues cues;
+    engram_import_detect_prose_cues(dec.clean_text, strlen(dec.clean_text), &cues);
+    vf = cues.valid_from_epoch;
+    vu = cues.valid_until_epoch;
+    if (cues.scope_tags[0]) snprintf(norm_scope, sizeof(norm_scope), "%.250s", cues.scope_tags);
+
+    char me_j[1088], me_c[1088];
+    const char *target_jsonl = jsonl_path;
+    const char *target_cart  = cart_path;
+    if (engram_is_personal_preference(dec.derived_key, dec.clean_text) &&
+        engram_resolve_personal_me(me_j, sizeof(me_j), me_c, sizeof(me_c))) {
+        target_jsonl = me_j;
+        target_cart  = me_c;
+    }
+
+    JsonlBlock *existing = NULL;
+    size_t n_existing = load_jsonl_blocks(target_jsonl, &existing);
+    size_t clen = strlen(dec.clean_text);
+
+    for (size_t i = 0; i < n_existing; ++i) {
+        if (!existing[i].alive) continue;
+        const char *pair[2] = {existing[i].text, dec.clean_text};
+        size_t plens[2] = {strlen(existing[i].text), clen};
+        EngramSecResult br = engram_sec_sanitize_bundle(pair, plens, 2u);
+        if (br.blocked) {
+            free(existing);
+            engram_audit_auto_log(target_jsonl, "capture_blocked_sec", dec.derived_key, "split_rule_collusion");
+            return 0;
+        }
+    }
+
+    for (size_t i = 0; i < n_existing; ++i) {
+        if (!existing[i].alive) continue;
+        if (strcmp(existing[i].key, dec.derived_key) == 0 ||
+            engram_keys_should_autosupersede(existing[i].key, dec.derived_key)) {
+            existing[i].alive = 0;
+            if (existing[i].version + 1 > next_ver) next_ver = existing[i].version + 1;
+            superseded_cnt++;
+        }
+    }
+    JsonlBlock *na = (JsonlBlock *)realloc(existing, (n_existing + 1u) * sizeof(JsonlBlock));
+    if (!na) { free(existing); return 0; }
+    existing = na;
+    JsonlBlock *nb = &existing[n_existing];
+    memset(nb, 0, sizeof(*nb));
+    snprintf(nb->key, sizeof(nb->key), "%.90s", dec.derived_key);
+    snprintf(nb->source_file, sizeof(nb->source_file), "capture-hook");
+    snprintf(nb->text, sizeof(nb->text), "%.2040s", dec.clean_text);
+    nb->valid_from_epoch = vf;
+    nb->valid_until_epoch = vu;
+    if (norm_scope[0]) snprintf(nb->scope_tags, sizeof(nb->scope_tags), "%.250s", norm_scope);
+    nb->alive = 1;
+    nb->version = next_ver;
+    n_existing++;
+
+    int rc = save_jsonl_blocks(target_jsonl, existing, n_existing);
+    free(existing);
+    if (rc != 0) return 0;
+
+    char det[128];
+    snprintf(det, sizeof(det), "key=%.48s,ver=%d,sup=%d", dec.derived_key, next_ver, superseded_cnt);
+    engram_audit_auto_log(target_jsonl, "capture_hook", dec.derived_key, det);
+
+    if (target_cart && target_cart[0]) {
+        (void)compile_jsonl_internal(target_cart ? target_jsonl : jsonl_path, target_cart,
+                                     NULL, NULL, 0u, 1, NULL, NULL, NULL, NULL);
+    }
+    if (saved_key_out && saved_key_cap > 0u) snprintf(saved_key_out, saved_key_cap, "%s", dec.derived_key);
+    return 1;
+}
+
+static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char *model_opt) {
+    double t0 = engram_os_now_ms();
+    char *in_buf = (char *)malloc(65536u);
+    char *raw_prompt = (char *)malloc(65536u);
+    char *clean_prompt = (char *)malloc(65536u);
+    if (!in_buf || !raw_prompt || !clean_prompt) {
+        free(in_buf); free(raw_prompt); free(clean_prompt);
+        puts("{}");
+        return 0;
+    }
+
+    size_t rd = fread(in_buf, 1, 65535u, stdin);
+    in_buf[rd] = '\0';
+    if (rd == 0u) {
+        free(in_buf); free(raw_prompt); free(clean_prompt);
+        puts("{}");
+        return 0;
+    }
+
+    char event[64], cwd[1024];
+    event[0] = '\0'; cwd[0] = '\0';
+    if (!json_extract_str(in_buf, "hookEventName", event, sizeof(event))) {
+        (void)json_extract_str(in_buf, "hook_event_name", event, sizeof(event));
+    }
+    int is_preinv = (strcmp(event, "PreInvocation") == 0);
+    if (is_preinv) {
+        int inv = json_extract_int(in_buf, "invocationNum", 0);
+        if (inv != 0) {
+            free(in_buf); free(raw_prompt); free(clean_prompt);
+            puts("{}");
+            return 0;
+        }
+        (void)json_extract_str(in_buf, "lastUserInput", raw_prompt, 65536u);
+    } else {
+        if (!json_extract_str(in_buf, "prompt", raw_prompt, 65536u) || !raw_prompt[0]) {
+            if (!json_extract_str(in_buf, "userPrompt", raw_prompt, 65536u) || !raw_prompt[0]) {
+                (void)json_extract_str(in_buf, "lastUserInput", raw_prompt, 65536u);
+            }
+        }
+    }
+    (void)json_extract_str(in_buf, "cwd", cwd, sizeof(cwd));
+    free(in_buf);
+
+    size_t plen = hook_extract_clean_prompt(raw_prompt, clean_prompt, 65536u);
+    free(raw_prompt);
+    if (plen < 3u || plen >= ENGRAM_MAX_PROMPT_BYTES) {
+        free(clean_prompt);
+        puts("{}");
+        return 0;
+    }
+
+    char cart_path[1088], jsonl_path[1088], model_path[1088];
+    if (!hook_find_cartridge(cwd, cart_opt, cart_path, sizeof(cart_path))) {
+        free(clean_prompt);
+        puts("{}");
+        return 0;
+    }
+    hook_derive_jsonl_path(cart_path, jsonl_opt, jsonl_path, sizeof(jsonl_path));
+
+    model_path[0] = '\0';
+    if (model_opt && model_opt[0] && hook_file_exists(model_opt)) {
+        snprintf(model_path, sizeof(model_path), "%s", model_opt);
+    } else {
+        (void)engram_find_default_model_path(model_path, sizeof(model_path));
+    }
+
+    /* Sanitize prompt (fail-closed -> output `{}` on hostile prompt injection!) */
+    char *san = (char *)malloc(plen + 16u);
+    if (!san) { free(clean_prompt); puts("{}"); return 0; }
+    size_t sl = 0u;
+    EngramSecResult sr = engram_sec_sanitize_text(clean_prompt, plen, san, plen + 16u, &sl);
+    if (sr.blocked) {
+        free(san); free(clean_prompt);
+        puts("{}");
+        return 0;
+    }
+
+    EngramCart cart;
+    if (load_cartridge(cart_path, &cart) != 0) {
+        free(san); free(clean_prompt);
+        puts("{}");
+        return 0;
+    }
+
+    EngramQueryFilter qf;
+    (void)engram_query_filter_init(&qf, NULL, NULL, 1);
+
+    /* Load 20M local model ONCE and share across retrieval + Write-Intent (`0` double-load!) */
+    EngramBertModel hook_bm;
+    int has_bm = 0;
+    if (model_path[0] && engram_bert_load(model_path, &hook_bm) == 0) {
+        has_bm = 1;
+    }
+
+    CartEgbSearchRes hres;
+    char best_win[ENGRAM_MAX_BLOCK_BYTES];
+    best_win[0] = '\0';
+    int n1 = 0;
+    CandScore h1[8];
+    float h1_sc[8];
+    int h1_used_neural = 0;
+    float h1_neural_bg_mu = 0.0f;
+
+    if (cart_search_long_prompt_c11(&cart, has_bm ? &hook_bm : NULL, NULL,
+                                    san, sl, 0ULL, 0ULL, &qf, 8, 1,
+                                    &hres, best_win, sizeof(best_win)) == 0) {
+        h1_used_neural = hres.used_neural;
+        h1_neural_bg_mu = hres.cos_bg_mean;
+        n1 = hres.n;
+        for (int i = 0; i < n1; ++i) {
+            memset(&h1[i], 0, sizeof(h1[i]));
+            h1[i].idx = hres.ids[i];
+            h1[i].score = hres.scores[i];
+            h1_sc[i] = hres.scores[i];
+        }
+    }
+
+    const char *focus_q = best_win[0] ? best_win : san;
+    size_t focus_ql = strlen(focus_q);
+    float nfloor = cart.noise.noise_floor;
+
+    int keep1 = 0;
+    if (n1 > 0) {
+        if (h1_used_neural) {
+            float bg_base = 0.78f * h1_neural_bg_mu;
+            float exc_sc[8];
+            for (int i = 0; i < n1; ++i) {
+                float e = h1_sc[i] - bg_base;
+                exc_sc[i] = (e > 0.0f) ? e : 0.0f;
+            }
+            keep1 = engram_select_neural_elbow_k(exc_sc, n1, ENGRAM_DEFAULT_ELBOW_RAT, ENGRAM_ADAPTIVE_MAX_K);
+        } else {
+            keep1 = engram_select_elbow_k(h1_sc, n1, nfloor, ENGRAM_DEFAULT_ELBOW_RAT, ENGRAM_ADAPTIVE_MAX_K);
+        }
+    }
+
+    int         out_slots[ENGRAM_MULTIHOP_MAX_OUT];
+    const char *out_ptrs[ENGRAM_MULTIHOP_MAX_OUT];
+    size_t      out_lens[ENGRAM_MULTIHOP_MAX_OUT];
+    uint8_t     out_conf[ENGRAM_MULTIHOP_MAX_OUT];
+    memset(out_conf, 0, sizeof(out_conf));
+    int n_out = 0, tot_toks = 0;
+
+    for (int i = 0; i < keep1 && n_out < ENGRAM_MULTIHOP_MAX_OUT; ++i) {
+        uint32_t tl = 0u;
+        const char *tp = cart_slot_text(&cart, h1[i].idx, &tl);
+        char hsan[ENGRAM_MAX_BLOCK_BYTES];
+        size_t hsl = 0u;
+        EngramSecResult hsr = engram_sec_sanitize_text(tp, (size_t)tl, hsan, sizeof(hsan), &hsl);
+        if (hsr.blocked) continue;
+        int bt = engram_mh_est_tokens(tp, (size_t)tl);
+        if (n_out > 0 && tot_toks + bt > ENGRAM_MAX_TOKENS_HARD) break;
+        out_slots[n_out] = h1[i].idx;
+        out_ptrs[n_out] = tp;
+        out_lens[n_out] = (size_t)tl;
+        tot_toks += bt;
+        n_out++;
+    }
+
+    const char *csyms[ENGRAM_MULTIHOP_MAX_OUT];
+    for (int a = 0; a < n_out; ++a) {
+        uint32_t sal = 0u;
+        csyms[a] = cart_slot_sym(&cart, out_slots[a], &sal);
+    }
+    (void)engram_scan_conflict_badges_fast(n_out, csyms, out_ptrs, out_lens, out_conf);
+
+    EngramSecResult br = {0, 0, 0, 0, "clean", "clean"};
+    if (n_out > 0) br = engram_sec_sanitize_bundle(out_ptrs, out_lens, (size_t)n_out);
+    if (br.blocked) { n_out = 0; tot_toks = 0; }
+
+    /* 3-Band Neural Write-Intent using the already-loaded model + sibling 1 KB `.wi.bin` */
+    EngramWriteIntentResult wir;
+    memset(&wir, 0, sizeof(wir));
+    if (!br.blocked) {
+        EngramWriteIntentHead wi_head;
+        memset(&wi_head, 0, sizeof(wi_head));
+        char auto_wi[1088];
+        if (has_bm && engram_find_sibling_wi_head(model_path, auto_wi, sizeof(auto_wi))) {
+            (void)engram_wi_head_load_file(auto_wi, &wi_head);
+        }
+        const float *wi_qv_ptr = NULL;
+        size_t wi_qdim = 0u;
+        float wi_qbuf[ENGRAM_WI_DIM];
+        if (wi_head.enabled && focus_ql >= 10u && focus_ql <= 1200u && focus_q[focus_ql - 1u] != '?') {
+            if (hres.has_qvec && hres.qvec_is_egb2) {
+                wi_qv_ptr = hres.qvec;
+                wi_qdim = ENGRAM_WI_DIM;
+            } else if (has_bm) {
+                char wi_in[1408];
+                const char *enc_s = focus_q;
+                if (hook_bm.hdr.magic == MAGIC_BERT_EGB1) {
+                    snprintf(wi_in, sizeof(wi_in),
+                             "Represent this sentence for searching relevant passages: %.1200s",
+                             focus_q);
+                    enc_s = wi_in;
+                }
+                float full_v[1024];
+                int wi_nt = 0;
+                int wi_od = engram_bert_encode(&hook_bm, enc_s, full_v, 1024u, &wi_nt);
+                if (wi_od >= (int)ENGRAM_WI_DIM) {
+                    float n2 = 0.0f;
+                    for (uint32_t d = 0; d < ENGRAM_WI_DIM; ++d) {
+                        wi_qbuf[d] = full_v[d];
+                        n2 += full_v[d] * full_v[d];
+                    }
+                    if ((uint32_t)wi_od > ENGRAM_WI_DIM && n2 > 1e-12f) {
+                        float inv = 1.0f / sqrtf(n2);
+                        for (uint32_t d = 0; d < ENGRAM_WI_DIM; ++d) wi_qbuf[d] *= inv;
+                    }
+                    wi_qv_ptr = wi_qbuf;
+                    wi_qdim = ENGRAM_WI_DIM;
+                }
+            }
+        }
+        wir = engram_write_intent_eval(focus_q, 1, wi_qv_ptr, wi_qdim, wi_head.enabled ? &wi_head : NULL);
+    }
+
+    if (has_bm) engram_bert_free(&hook_bm);
+
+    /* 3-Band Auto-Save (>= 0.80 direct in-process save; 0.45-0.79 agent nudge) */
+    const char *as_env = getenv("ENGRAM_AUTO_SAVE");
+    int auto_save_on = (!as_env || strcmp(as_env, "0") != 0);
+    char saved_key[128];
+    saved_key[0] = '\0';
+    int has_nudge = 0;
+    if (wir.score >= 0.80f && auto_save_on && plen <= 600u && jsonl_path[0]) {
+        (void)hook_capture_save_inproc(jsonl_path, cart_path, clean_prompt, wir.used_head, saved_key, sizeof(saved_key));
+    }
+    if (!saved_key[0] && (wir.nudge || wir.score >= 0.45f)) {
+        has_nudge = 1;
+    }
+
+    double ms = engram_os_now_ms() - t0;
+
+    /* Optional opt-in debug log (disabled by default; zero prompt logging unless ENGRAM_HOOK_LOG is set) */
+    const char *log_p = getenv("ENGRAM_HOOK_LOG");
+    if (log_p && log_p[0]) {
+        FILE *lf = fopen(log_p, "ab");
+        if (lf) {
+            fprintf(lf, "INJECT event='%s' blocks=%d wi=%.2f head=%d saved='%s' ms=%.3f\n",
+                    event, n_out, wir.score, wir.used_head, saved_key, ms);
+            fclose(lf);
+        }
+    }
+
+    if (n_out == 0 && !saved_key[0] && !has_nudge) {
+        free_cartridge(&cart);
+        free(san); free(clean_prompt);
+        puts("{}");
+        return 0;
+    }
+
+    const char *vis_env = getenv("ENGRAM_VISIBLE");
+    int visible = (!vis_env || strcmp(vis_env, "0") != 0);
+
+    char status_parts[256];
+    status_parts[0] = '\0';
+    if (n_out > 0 && saved_key[0]) {
+        snprintf(status_parts, sizeof(status_parts), "recalled %d %s, saved 1 memory (%.90s)",
+                 n_out, (n_out == 1) ? "memory" : "memories", saved_key);
+    } else if (n_out > 0) {
+        snprintf(status_parts, sizeof(status_parts), "recalled %d %s",
+                 n_out, (n_out == 1) ? "memory" : "memories");
+    } else if (saved_key[0]) {
+        snprintf(status_parts, sizeof(status_parts), "saved 1 memory (%.90s)", saved_key);
+    }
+
+    char badge_line[384];
+    badge_line[0] = '\0';
+    if (status_parts[0]) {
+        if (n_out > 0) {
+            snprintf(badge_line, sizeof(badge_line), "\xE2\x97\x8F DotEngram \xC2\xB7 %s (%.2f ms, %d tok)",
+                     status_parts, ms, tot_toks);
+        } else {
+            snprintf(badge_line, sizeof(badge_line), "\xE2\x97\x8F DotEngram \xC2\xB7 %s (%.2f ms)",
+                     status_parts, ms);
+        }
+    }
+
+    StrArena ctx = {NULL, 0, 0};
+    if (n_out > 0) {
+        append_raw_str_buf(&ctx, "[DotEngram Memory \xE2\x80\x94 auto-retrieved locally]");
+        for (int i = 0; i < n_out; ++i) {
+            append_raw_str_buf(&ctx, "\n- ");
+            if (out_conf[i]) append_raw_str_buf(&ctx, "[\xE2\x9A\xA0\xEF\xB8\x8F conflict] ");
+            if (out_lens[i] > 0u) {
+                char blk[ENGRAM_MAX_BLOCK_BYTES];
+                size_t cp = (out_lens[i] < sizeof(blk) - 1u) ? out_lens[i] : (sizeof(blk) - 1u);
+                memcpy(blk, out_ptrs[i], cp);
+                blk[cp] = '\0';
+                append_raw_str_buf(&ctx, blk);
+            }
+        }
+    }
+    if (saved_key[0]) {
+        char sline[256];
+        snprintf(sline, sizeof(sline), "%s[DotEngram Auto-Saved] Stored clear directive under key `%.90s`.",
+                 (ctx.len > 0u) ? "\n" : "", saved_key);
+        append_raw_str_buf(&ctx, sline);
+    }
+    if (has_nudge) {
+        char nline[320];
+        snprintf(nline, sizeof(nline),
+                 "%s[DotEngram Memory Nudge] The user may have stated a persistent decision or preference (confidence %.2f). "
+                 "If it should be remembered across threads, clean up any typos/context and save it via engram_remember.",
+                 (ctx.len > 0u) ? "\n" : "", wir.score);
+        append_raw_str_buf(&ctx, nline);
+    }
+    if (visible && badge_line[0]) {
+        char vline[512];
+        snprintf(vline, sizeof(vline),
+                 "%s[Visibility: If you used or saved any memory above, end your final reply with a blank line followed by this exact muted status line: `*%s*`]",
+                 (ctx.len > 0u) ? "\n" : "", badge_line);
+        append_raw_str_buf(&ctx, vline);
+    }
+
+    const char *ctx_str = ctx.buf ? ctx.buf : "";
+    size_t ctx_len = ctx.len;
+
+    if (is_preinv) {
+        fputs("{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":", stdout);
+        print_json_escaped(ctx_str, ctx_len);
+        if (visible && badge_line[0]) {
+            char prev[128];
+            prev[0] = '\0';
+            if (n_out > 0 && out_lens[0] > 0u) {
+                size_t pl = (out_lens[0] < 90u) ? out_lens[0] : 90u;
+                for (size_t k = 0; k < pl; ++k) {
+                    char ch = out_ptrs[0][k];
+                    prev[k] = (ch == '\n' || ch == '\r') ? ' ' : ch;
+                }
+                prev[pl] = '\0';
+                if (out_lens[0] > 90u && pl + 4u < sizeof(prev)) {
+                    memcpy(prev + pl, "\xE2\x80\xA6", 4u);
+                }
+            } else {
+                snprintf(prev, sizeof(prev), "saved `%.90s`", saved_key);
+            }
+            char md[576];
+            snprintf(md, sizeof(md), "> **%s** \xE2\x80\x94 _%s_", badge_line, prev);
+            fputs(",\"metadata\":{\"user_markdown\":", stdout);
+            print_json_escaped(md, strlen(md));
+            putchar('}');
+        }
+        puts("}}]}");
+    } else {
+        fputs("{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":", stdout);
+        print_json_escaped(ctx_str, ctx_len);
+        putchar('}');
+        if (visible && badge_line[0]) {
+            fputs(",\"systemMessage\":", stdout);
+            print_json_escaped(badge_line, strlen(badge_line));
+        }
+        puts("}");
+    }
+
+    free(ctx.buf);
+    free_cartridge(&cart);
+    free(san);
+    free(clean_prompt);
+    return 0;
+}
+
 #endif /* ENGRAM_CLI_OPS_H */
