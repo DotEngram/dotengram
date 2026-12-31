@@ -89,8 +89,10 @@ def load_engram_library(library_path: Optional[str | Path] = None) -> ctypes.CDL
 
     seen = set()
     for cand in candidates:
-        sc = str(cand)
-        if sc in seen or not cand.is_file():
+        if not cand.is_file():
+            continue
+        sc = str(cand.resolve())
+        if sc in seen:
             continue
         seen.add(sc)
         lib = ctypes.CDLL(sc)
