@@ -483,6 +483,8 @@ static inline EngramCaptureDecision engram_capture_evaluate_sanitized(const char
         "must always ", "must never ", "please always ", "please never ",
         "make sure to always ", "make sure never to ", "make sure we always ",
         "my preference is ", "i prefer ", "our standard is ", "our policy is ",
+        "save this ", "save that ", "remember this", "remember that ",
+        "bookmark this", "store this ", "keep this for ", "keep this in ",
         "instead of ", "supersedes ", "replaces section", "updated threshold",
         "new threshold", "effective 202", "valid until 202", "do not forget:", "don't forget:",
     };
