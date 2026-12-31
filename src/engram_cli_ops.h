@@ -6379,6 +6379,7 @@ static int cmd_enrich_federated_cli(
     if (n_carts == 0) { fprintf(stderr, "enrich(federated): no cartridges provided\n"); return 1; }
 
     EngramCart org_c;
+    memset(&org_c, 0, sizeof(org_c));
     int has_org = 0;
     if (org_path && org_path[0]) {
         if (load_cartridge(org_path, &org_c) != 0) {

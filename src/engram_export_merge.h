@@ -1071,7 +1071,7 @@ static inline int engram_merge_carts_mem(
     size_t   m_tstr_len = 0u;
     uint32_t il = 0u, ir = 0u;
     while (il < vl.hdr.n_vocab || ir < vr.hdr.n_vocab) {
-        InspTerm tl, tr;
+        InspTerm tl = {0}, tr = {0};
         int take_l = 0, take_r = 0;
         if (il < vl.hdr.n_vocab && ir < vr.hdr.n_vocab) {
             memcpy(&tl, vl.terms_raw + (size_t)il * sizeof(InspTerm), sizeof(InspTerm));
