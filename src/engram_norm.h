@@ -1181,4 +1181,971 @@ static inline int engram_text_matches_explicit_id(
     return 0;
 }
 
+/* =========================================================================
+ * Universal Long-Prompt Needle-in-a-Haystack Engine (Zero Heap Allocs, C11)
+ *
+ * 1. Universal Tag-Aware Wrapper Isolation:
+ *    - Strips general instruction/system/environment/IDE wrapper blocks
+ *      (`<*instructions*>`, `<system*>`, `<environment_context>`, `<ide_opened_file>`,
+ *       `<system-reminder>`, etc.) and `[Attached ...]` attachment footers.
+ *    - Unwraps explicit user-intent containers (`<user_request>`, `<user_query>`,
+ *      `<user_prompt>`, `<prompt>`, `<question>`) iteratively up to 4 levels deep.
+ * 2. Unstructured Long-Prompt Candidate Window Extraction (`> 280` chars, ZERO tags):
+ *    - Builds a stack-only prompt-internal term-frequency table (`EngramPromptTfMap`)
+ *      to suppress prompt-wide repeating log/code boilerplate (`prompt_tf >= 4`).
+ *    - Extracts `<= 8` focused candidate windows: up to 3 `?`-terminated question
+ *      sentences, tail paragraph, head paragraph, and focal-trimmed high-salience
+ *      sliding windows (`48` words, stride `24`) covering the entire 32 KiB prompt!
+ * ========================================================================= */
+
+#define ENGRAM_MAX_PROMPT_BYTES      32768u
+#define ENGRAM_FOCUS_LONG_THRESHOLD  280u
+#define ENGRAM_FOCUS_MAX_WINS        8u
+#define ENGRAM_FOCUS_WIN_CAP         384u
+#define ENGRAM_PROMPT_TF_SLOTS       512u
+
+#define ENGRAM_WIN_KIND_FULL         0u
+#define ENGRAM_WIN_KIND_UNWRAPPED    1u
+#define ENGRAM_WIN_KIND_QUESTION     2u
+#define ENGRAM_WIN_KIND_TAIL         3u
+#define ENGRAM_WIN_KIND_HEAD         4u
+#define ENGRAM_WIN_KIND_SLIDE        5u
+
+typedef struct {
+    uint64_t hashes[ENGRAM_PROMPT_TF_SLOTS];
+    uint16_t counts[ENGRAM_PROMPT_TF_SLOTS];
+    uint32_t total_words;
+    int      active;
+} EngramPromptTfMap;
+
+typedef struct {
+    char     text[ENGRAM_FOCUS_WIN_CAP];
+    uint16_t len;
+    uint16_t novel_words;
+    uint32_t start_off;
+    uint8_t  kind;
+    float    salience;
+} EngramFocusWin;
+
+typedef struct {
+    EngramFocusWin wins[ENGRAM_FOCUS_MAX_WINS];
+    uint32_t       n_wins;
+    int            had_xml_wrapper;
+    int            had_user_intent_tag;
+    int            stripped_empty;
+    int            is_long_unstructured;
+    size_t         focused_len;
+} EngramFocusPlan;
+
+typedef float (*EngramTermIdfCb)(const void *ctx, const char *tok, size_t len, int *is_cid_out);
+
+static inline uint64_t engram_focus_fnv1a(const char *s, size_t n) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0u; i < n; ++i) {
+        h ^= (uint64_t)(uint8_t)s[i];
+        h *= 1099511628211ULL;
+    }
+    return (h == 0ULL) ? 1ULL : h;
+}
+
+static inline int engram_focus_ci_eq(const char *a, size_t alen, const char *lit) {
+    size_t ll = strlen(lit);
+    if (alen != ll) return 0;
+    for (size_t i = 0u; i < alen; ++i) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)lit[i])) return 0;
+    }
+    return 1;
+}
+
+static inline int engram_focus_ci_has_sub(const char *a, size_t alen, const char *sub) {
+    size_t sl = strlen(sub);
+    if (sl == 0u || sl > alen) return 0;
+    for (size_t i = 0u; i + sl <= alen; ++i) {
+        int ok = 1;
+        for (size_t k = 0u; k < sl; ++k) {
+            if (tolower((unsigned char)a[i + k]) != tolower((unsigned char)sub[k])) { ok = 0; break; }
+        }
+        if (ok) return 1;
+    }
+    return 0;
+}
+
+static inline int engram_focus_ci_ends_with(const char *a, size_t alen, const char *sfx) {
+    size_t sl = strlen(sfx);
+    if (sl == 0u || sl > alen) return 0;
+    return engram_focus_ci_eq(a + (alen - sl), sl, sfx);
+}
+
+static inline int engram_focus_ci_starts_with(const char *a, size_t alen, const char *pfx) {
+    size_t pl = strlen(pfx);
+    if (pl == 0u || pl > alen) return 0;
+    for (size_t i = 0u; i < pl; ++i) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)pfx[i])) return 0;
+    }
+    return 1;
+}
+
+static inline int engram_focus_is_tag_name_char(unsigned char c) {
+    return isalnum(c) || c == '_' || c == '-' || c == ':';
+}
+
+/* Parse `<tagname ...>` at `s[pos]`. Returns 1 if valid non-self-closing open tag, 0 otherwise. */
+static inline int engram_focus_parse_open_tag(
+    const char *s, size_t len, size_t pos,
+    size_t *name_off_out, size_t *name_len_out, size_t *tag_end_out
+) {
+    if (pos + 3u >= len || s[pos] != '<') return 0;
+    unsigned char c1 = (unsigned char)s[pos + 1u];
+    if (!isalpha(c1)) return 0;
+    size_t p = pos + 1u;
+    while (p < len && (p - (pos + 1u)) < 48u && engram_focus_is_tag_name_char((unsigned char)s[p])) p++;
+    size_t nlen = p - (pos + 1u);
+    if (nlen < 2u || nlen >= 48u) return 0;
+    if (p < len && !(s[p] == '>' || s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n' || s[p] == '/')) return 0;
+    size_t scan_lim = (pos + 256u < len) ? (pos + 256u) : len;
+    while (p < scan_lim && s[p] != '>' && s[p] != '<') p++;
+    if (p >= scan_lim || s[p] != '>') return 0;
+    /* Ignore self-closing `<tag/>` */
+    if (p > pos + 1u && s[p - 1u] == '/') return 0;
+    *name_off_out = pos + 1u;
+    *name_len_out = nlen;
+    *tag_end_out = p + 1u;
+    return 1;
+}
+
+/* Find matching closing `</tagname>` starting after open tag end, respecting same-tag nesting! */
+static inline int engram_focus_find_close_tag(
+    const char *s, size_t len, size_t after_open,
+    const char *tag_name, size_t tag_len,
+    size_t *close_start_out, size_t *close_end_out
+) {
+    int depth = 1;
+    size_t i = after_open;
+    while (i + 3u < len) {
+        if (s[i] != '<') { i++; continue; }
+        if (s[i + 1u] == '/') {
+            size_t ns = i + 2u;
+            size_t p = ns;
+            while (p < len && (p - ns) < 48u && engram_focus_is_tag_name_char((unsigned char)s[p])) p++;
+            size_t nl = p - ns;
+            if (nl == tag_len) {
+                int eq = 1;
+                for (size_t k = 0u; k < tag_len; ++k) {
+                    if (tolower((unsigned char)s[ns + k]) != tolower((unsigned char)tag_name[k])) { eq = 0; break; }
+                }
+                if (eq) {
+                    while (p < len && (s[p] == ' ' || s[p] == '\t')) p++;
+                    if (p < len && s[p] == '>') {
+                        depth--;
+                        if (depth == 0) {
+                            *close_start_out = i;
+                            *close_end_out = p + 1u;
+                            return 1;
+                        }
+                        i = p + 1u;
+                        continue;
+                    }
+                }
+            }
+        } else {
+            size_t no = 0u, nl = 0u, te = 0u;
+            if (engram_focus_parse_open_tag(s, len, i, &no, &nl, &te) && nl == tag_len) {
+                int eq = 1;
+                for (size_t k = 0u; k < tag_len; ++k) {
+                    if (tolower((unsigned char)s[no + k]) != tolower((unsigned char)tag_name[k])) { eq = 0; break; }
+                }
+                if (eq) {
+                    depth++;
+                    i = te;
+                    continue;
+                }
+            }
+        }
+        i++;
+    }
+    return 0;
+}
+
+static inline int engram_focus_is_user_intent_tag(const char *nm, size_t nl, int allow_generic) {
+    if (engram_focus_ci_eq(nm, nl, "user_request") || engram_focus_ci_eq(nm, nl, "user-request") ||
+        engram_focus_ci_eq(nm, nl, "userrequest")  || engram_focus_ci_eq(nm, nl, "user_query") ||
+        engram_focus_ci_eq(nm, nl, "user-query")   || engram_focus_ci_eq(nm, nl, "userquery") ||
+        engram_focus_ci_eq(nm, nl, "user_prompt")  || engram_focus_ci_eq(nm, nl, "user-prompt") ||
+        engram_focus_ci_eq(nm, nl, "user_message") || engram_focus_ci_eq(nm, nl, "user-message") ||
+        engram_focus_ci_eq(nm, nl, "user_input")   || engram_focus_ci_eq(nm, nl, "user-input") ||
+        engram_focus_ci_eq(nm, nl, "human_message")|| engram_focus_ci_eq(nm, nl, "human_turn")) {
+        return 1;
+    }
+    if (allow_generic &&
+        (engram_focus_ci_eq(nm, nl, "prompt") || engram_focus_ci_eq(nm, nl, "question") ||
+         engram_focus_ci_eq(nm, nl, "query")  || engram_focus_ci_eq(nm, nl, "request"))) {
+        return 1;
+    }
+    return 0;
+}
+
+static inline int engram_focus_is_wrapper_tag(const char *nm, size_t nl, size_t body_len, size_t total_len) {
+    /* Protect tiny inline XML snippets inside short coding questions (e.g. "how does <system>foo</system> work?") */
+    if (body_len < 40u && total_len <= ENGRAM_FOCUS_LONG_THRESHOLD) return 0;
+    if (engram_focus_ci_has_sub(nm, nl, "instruction")) return 1;
+    if (engram_focus_ci_starts_with(nm, nl, "system")) return 1;
+    if (engram_focus_ci_eq(nm, nl, "environment_context") || engram_focus_ci_eq(nm, nl, "environment-context") ||
+        engram_focus_ci_eq(nm, nl, "ide_opened_file")     || engram_focus_ci_eq(nm, nl, "ide-opened-file") ||
+        engram_focus_ci_eq(nm, nl, "ide_selection")       || engram_focus_ci_eq(nm, nl, "ide_context") ||
+        engram_focus_ci_eq(nm, nl, "runtime_info")        || engram_focus_ci_eq(nm, nl, "runtime-info") ||
+        engram_focus_ci_eq(nm, nl, "additional_metadata") || engram_focus_ci_eq(nm, nl, "user_information") ||
+        engram_focus_ci_eq(nm, nl, "user_rules")          || engram_focus_ci_eq(nm, nl, "user_settings") ||
+        engram_focus_ci_eq(nm, nl, "user_settings_change")|| engram_focus_ci_eq(nm, nl, "open_files") ||
+        engram_focus_ci_eq(nm, nl, "workspace_context")   || engram_focus_ci_eq(nm, nl, "available_skills") ||
+        engram_focus_ci_eq(nm, nl, "mcp_servers")         || engram_focus_ci_eq(nm, nl, "slash_commands") ||
+        engram_focus_ci_eq(nm, nl, "tool_definitions")    || engram_focus_ci_eq(nm, nl, "attached_files") ||
+        engram_focus_ci_eq(nm, nl, "cursor_rules")        || engram_focus_ci_eq(nm, nl, "project_rules") ||
+        engram_focus_ci_eq(nm, nl, "context_files")       || engram_focus_ci_eq(nm, nl, "reminders") ||
+        engram_focus_ci_eq(nm, nl, "guidelines")          || engram_focus_ci_eq(nm, nl, "identity") ||
+        engram_focus_ci_eq(nm, nl, "artifacts")           || engram_focus_ci_eq(nm, nl, "skills") ||
+        engram_focus_ci_eq(nm, nl, "subagents")           || engram_focus_ci_eq(nm, nl, "messaging") ||
+        engram_focus_ci_eq(nm, nl, "work_efficiently")    || engram_focus_ci_eq(nm, nl, "communication_style") ||
+        engram_focus_ci_eq(nm, nl, "pull_request_linking")|| engram_focus_ci_eq(nm, nl, "conversation_transcript") ||
+        engram_focus_ci_eq(nm, nl, "thinking")            || engram_focus_ci_eq(nm, nl, "scratchpad") ||
+        engram_focus_ci_eq(nm, nl, "metadata")) {
+        return 1;
+    }
+    if (body_len >= 40u &&
+        (engram_focus_ci_ends_with(nm, nl, "_instructions") || engram_focus_ci_ends_with(nm, nl, "-instructions") ||
+         engram_focus_ci_ends_with(nm, nl, "_reminder")     || engram_focus_ci_ends_with(nm, nl, "-reminder") ||
+         engram_focus_ci_ends_with(nm, nl, "_context")      || engram_focus_ci_ends_with(nm, nl, "-context") ||
+         engram_focus_ci_ends_with(nm, nl, "_metadata")     || engram_focus_ci_ends_with(nm, nl, "-metadata") ||
+         engram_focus_ci_ends_with(nm, nl, "_rules")        || engram_focus_ci_ends_with(nm, nl, "-rules") ||
+         engram_focus_ci_ends_with(nm, nl, "_info")         || engram_focus_ci_ends_with(nm, nl, "-info") ||
+         engram_focus_ci_ends_with(nm, nl, "_settings")     || engram_focus_ci_ends_with(nm, nl, "-settings"))) {
+        return 1;
+    }
+    return 0;
+}
+
+static inline size_t engram_focus_count_content_chars(const char *s, size_t n) {
+    size_t c = 0u;
+    for (size_t i = 0u; i < n; ++i) {
+        unsigned char b = (unsigned char)s[i];
+        if (isalnum(b) || b >= 0x80u) c++;
+    }
+    return c;
+}
+
+/*
+ * Stage A1: Zero-alloc universal XML wrapper stripper + user-intent tag unwrapper + attachment footer cleaner.
+ * Leaves ordinary short prompts without wrappers 100% byte-identical!
+ */
+static inline size_t engram_prompt_strip_wrappers(
+    const char *in, size_t in_len,
+    char *out, size_t out_cap,
+    int *had_wrapper_out,
+    int *had_user_tag_out,
+    int *stripped_empty_out
+) {
+    if (had_wrapper_out) *had_wrapper_out = 0;
+    if (had_user_tag_out) *had_user_tag_out = 0;
+    if (stripped_empty_out) *stripped_empty_out = 0;
+    if (!out || out_cap == 0u) return 0u;
+    out[0] = '\0';
+    if (!in || in_len == 0u) return 0u;
+
+    /* Fast path: no `<` and no `[` -> direct copy */
+    int has_lt = (memchr(in, '<', in_len) != NULL);
+    int has_lb = (memchr(in, '[', in_len) != NULL);
+    if (!has_lt && !has_lb) {
+        size_t cp = (in_len < out_cap - 1u) ? in_len : (out_cap - 1u);
+        memcpy(out, in, cp);
+        out[cp] = '\0';
+        return cp;
+    }
+
+    size_t seg_s = 0u, seg_e = in_len;
+    int had_wrapper = 0, had_user_tag = 0;
+
+    /* Pass 1: Iteratively unwrap explicit user-intent containers (handles nested `<USER_REQUEST>` -> `<user_request>`!) */
+    if (has_lt) {
+        int allow_generic = (in_len > 200u) ? 1 : 0;
+        for (int iter = 0; iter < 4; ++iter) {
+            size_t found_s = 0u, found_e = 0u;
+            int found_any = 0;
+            size_t i = seg_s;
+            while (i < seg_e) {
+                if (in[i] != '<') { i++; continue; }
+                size_t no = 0u, nl = 0u, te = 0u;
+                if (engram_focus_parse_open_tag(in, seg_e, i, &no, &nl, &te)) {
+                    size_t cs = 0u, ce = 0u;
+                    if (engram_focus_find_close_tag(in, seg_e, te, in + no, nl, &cs, &ce)) {
+                        size_t blen = cs - te;
+                        if (engram_focus_is_wrapper_tag(in + no, nl, blen, in_len)) {
+                            allow_generic = 1;
+                            had_wrapper = 1;
+                            i = ce;
+                            continue;
+                        }
+                        if (engram_focus_is_user_intent_tag(in + no, nl, allow_generic)) {
+                            if (engram_focus_count_content_chars(in + te, blen) >= 2u) {
+                                found_s = te;
+                                found_e = cs;
+                                found_any = 1;
+                            }
+                            i = ce;
+                            continue;
+                        }
+                    }
+                }
+                i++;
+            }
+            if (!found_any) break;
+            seg_s = found_s;
+            seg_e = found_e;
+            had_user_tag = 1;
+            had_wrapper = 1;
+        }
+    }
+
+    /* Pass 2: Linear copy of `in[seg_s..seg_e)` stripping paired wrapper blocks & `[Attached ...]` footers */
+    size_t w = 0u;
+    size_t i = seg_s;
+    int modified = had_user_tag;
+    while (i < seg_e && w + 1u < out_cap) {
+        if (in[i] == '<') {
+            size_t no = 0u, nl = 0u, te = 0u;
+            if (engram_focus_parse_open_tag(in, seg_e, i, &no, &nl, &te)) {
+                size_t cs = 0u, ce = 0u;
+                if (engram_focus_find_close_tag(in, seg_e, te, in + no, nl, &cs, &ce)) {
+                    size_t inner_len = cs - te;
+                    if (engram_focus_is_wrapper_tag(in + no, nl, inner_len, in_len) ||
+                        (engram_focus_is_user_intent_tag(in + no, nl, 1) &&
+                         engram_focus_count_content_chars(in + te, inner_len) < 2u)) {
+                        had_wrapper = 1;
+                        modified = 1;
+                        if (w > 0u && out[w - 1u] != '\n' && out[w - 1u] != ' ') out[w++] = '\n';
+                        i = ce;
+                        continue;
+                    }
+                }
+            }
+        } else if (in[i] == '[' && i + 10u < seg_e &&
+                   (engram_norm_ci_prefix(in + i, seg_e - i, "[attached ", 10u) ||
+                    engram_norm_ci_prefix(in + i, seg_e - i, "[attachment", 11u))) {
+            size_t lim = (i + 512u < seg_e) ? (i + 512u) : seg_e;
+            size_t q = i + 1u;
+            while (q < lim && in[q] != ']') q++;
+            if (q < lim && in[q] == ']') {
+                modified = 1;
+                i = q + 1u;
+                continue;
+            }
+        }
+        out[w++] = in[i++];
+    }
+    out[w] = '\0';
+
+    if (modified) {
+        /* Trim leading/trailing ASCII whitespace */
+        size_t a = 0u;
+        while (a < w && isspace((unsigned char)out[a])) a++;
+        while (w > a && isspace((unsigned char)out[w - 1u])) w--;
+        if (a > 0u && w > a) memmove(out, out + a, w - a);
+        w = (w > a) ? (w - a) : 0u;
+        out[w] = '\0';
+        if (had_wrapper && engram_focus_count_content_chars(out, w) < 3u) {
+            if (stripped_empty_out) *stripped_empty_out = 1;
+            out[0] = '\0';
+            w = 0u;
+        }
+    }
+
+    if (had_wrapper_out) *had_wrapper_out = had_wrapper;
+    if (had_user_tag_out) *had_user_tag_out = had_user_tag;
+    return w;
+}
+
+static inline void engram_prompt_tf_inc(EngramPromptTfMap *tf, const char *low, size_t tl) {
+    if (!tf || !low || tl < 2u) return;
+    if (tl > 47u) tl = 47u;
+    uint64_t hv = engram_focus_fnv1a(low, tl);
+    uint32_t idx = (uint32_t)(hv & (ENGRAM_PROMPT_TF_SLOTS - 1u));
+    for (uint32_t pr = 0u; pr < 16u; ++pr) {
+        uint32_t slot = (idx + pr) & (ENGRAM_PROMPT_TF_SLOTS - 1u);
+        if (tf->hashes[slot] == 0ULL) {
+            tf->hashes[slot] = hv;
+            tf->counts[slot] = 1u;
+            break;
+        }
+        if (tf->hashes[slot] == hv) {
+            if (tf->counts[slot] < 65535u) tf->counts[slot]++;
+            break;
+        }
+    }
+}
+
+/* Build prompt-internal term frequency table in a single linear pass (zero heap allocs!) */
+static inline void engram_prompt_tf_build(const char *body, size_t blen, EngramPromptTfMap *tf) {
+    memset(tf, 0, sizeof(*tf));
+    if (!body || blen <= ENGRAM_FOCUS_LONG_THRESHOLD) return;
+    tf->active = 1;
+    size_t i = 0u;
+    while (i < blen) {
+        while (i < blen && !(isalnum((unsigned char)body[i]) || body[i] == '_')) i++;
+        size_t s = i;
+        while (i < blen && (isalnum((unsigned char)body[i]) || body[i] == '_')) i++;
+        size_t tl = i - s;
+        if (tl < 2u) continue;
+        tf->total_words++;
+        if (tl > 47u) tl = 47u;
+        char low[48];
+        int has_us = 0;
+        for (size_t k = 0u; k < tl; ++k) {
+            low[k] = (char)tolower((unsigned char)body[s + k]);
+            if (low[k] == '_') has_us = 1;
+        }
+        engram_prompt_tf_inc(tf, low, tl);
+        /* Also count digit+alpha unit compounds (e.g. `12ms` -> `12` & `ms`) so norm tokens inherit prompt TF */
+        if (isdigit((unsigned char)low[0])) {
+            size_t d = 0u;
+            while (d < tl && isdigit((unsigned char)low[d])) d++;
+            if (d >= 1u && d < tl && isalpha((unsigned char)low[d])) {
+                size_t a = d;
+                while (a < tl && isalpha((unsigned char)low[a])) a++;
+                if (a == tl) {
+                    if (d >= 2u) engram_prompt_tf_inc(tf, low, d);
+                    if (tl - d >= 2u) engram_prompt_tf_inc(tf, low + d, tl - d);
+                }
+            }
+        }
+        if (has_us) {
+            size_t p = 0u;
+            while (p < tl) {
+                size_t ps = p;
+                while (p < tl && low[p] != '_') p++;
+                if (p - ps >= 2u && p - ps < tl) engram_prompt_tf_inc(tf, low + ps, p - ps);
+                if (p < tl && low[p] == '_') p++;
+            }
+        }
+    }
+}
+
+static inline uint16_t engram_prompt_tf_count(const EngramPromptTfMap *tf, const char *tok, size_t len) {
+    if (!tf || !tf->active || !tok || len < 2u) return 1u;
+    uint64_t hv = engram_focus_fnv1a(tok, len);
+    uint32_t idx = (uint32_t)(hv & (ENGRAM_PROMPT_TF_SLOTS - 1u));
+    for (uint32_t pr = 0u; pr < 16u; ++pr) {
+        uint32_t slot = (idx + pr) & (ENGRAM_PROMPT_TF_SLOTS - 1u);
+        if (tf->hashes[slot] == 0ULL) return 1u;
+        if (tf->hashes[slot] == hv) return tf->counts[slot];
+    }
+    return 1u;
+}
+
+static inline float engram_prompt_tf_weight(const EngramPromptTfMap *tf, const char *tok, size_t len) {
+    if (!tf || !tf->active) return 1.0f;
+    uint16_t c = engram_prompt_tf_count(tf, tok, len);
+    if (c <= 2u) return 1.0f;
+    if (c == 3u) return 0.65f;
+    if (c <= 5u) return 0.25f;
+    return 0.04f;
+}
+
+/* Effective prompt-TF weight for single or underscore-compound tokens (`cache_hit`, `q_12_ms`, `unit_ms`) */
+static inline float engram_prompt_tf_feat_weight(const EngramPromptTfMap *tf, const char *tok, size_t len) {
+    if (!tf || !tf->active || !tok || len < 2u) return 1.0f;
+    float direct = engram_prompt_tf_weight(tf, tok, len);
+    if (direct < 1.0f) return direct;
+    /* For underscore-joined bigrams / norm tokens, attenuate if all constituent >=2-char parts are repeating boilerplate */
+    if (memchr(tok, '_', len) != NULL) {
+        size_t i = 0u, n_parts = 0u, n_boiler = 0u;
+        float max_pw = 0.0f;
+        while (i < len) {
+            size_t s = i;
+            while (i < len && tok[i] != '_') i++;
+            size_t pl = i - s;
+            if (pl >= 2u && !(pl == 4u && memcmp(tok + s, "unit", 4) == 0)) {
+                float pw = engram_prompt_tf_weight(tf, tok + s, pl);
+                n_parts++;
+                if (pw <= 0.25f) n_boiler++;
+                if (pw > max_pw) max_pw = pw;
+            }
+            if (i < len && tok[i] == '_') i++;
+        }
+        if (n_parts > 0u && n_boiler == n_parts) return max_pw;
+    }
+    return 1.0f;
+}
+
+static inline uint16_t engram_focus_count_novel_words(const char *s, size_t len, const EngramPromptTfMap *tf) {
+    if (!s || len == 0u) return 0u;
+    if (!tf || !tf->active) return 4u;
+    uint64_t seen[64];
+    size_t n_seen = 0u;
+    uint16_t nov = 0u;
+    size_t i = 0u;
+    while (i < len) {
+        while (i < len && !(isalnum((unsigned char)s[i]) || s[i] == '_')) i++;
+        size_t st = i;
+        while (i < len && (isalnum((unsigned char)s[i]) || s[i] == '_')) i++;
+        size_t tl = i - st;
+        if (tl < 3u) continue;
+        if (tl > 47u) tl = 47u;
+        char low[48];
+        int has_alpha = 0;
+        for (size_t k = 0u; k < tl; ++k) {
+            unsigned char ch = (unsigned char)s[st + k];
+            if (isalpha(ch)) has_alpha = 1;
+            low[k] = (char)tolower(ch);
+        }
+        if (!has_alpha) continue;
+        uint64_t hv = engram_focus_fnv1a(low, tl);
+        int dup = 0;
+        for (size_t u = 0u; u < n_seen; ++u) if (seen[u] == hv) { dup = 1; break; }
+        if (dup) continue;
+        if (n_seen < 64u) seen[n_seen++] = hv;
+        if (engram_prompt_tf_count(tf, low, tl) <= 2u) {
+            if (nov < 65535u) nov++;
+        }
+    }
+    return nov;
+}
+
+static inline size_t engram_focus_snap_utf8_fwd(const char *s, size_t len, size_t pos) {
+    while (pos < len && (((uint8_t)s[pos] & 0xC0u) == 0x80u)) pos++;
+    return pos;
+}
+
+static inline size_t engram_focus_snap_utf8_back(const char *s, size_t len, size_t pos) {
+    if (pos >= len) return len;
+    while (pos > 0u && (((uint8_t)s[pos] & 0xC0u) == 0x80u)) pos--;
+    return pos;
+}
+
+static inline int engram_focus_is_basic_stop(const char *w, size_t n) {
+    if (n <= 2u) return 1;
+    static const char *const SW[] = {
+        "the","and","for","with","from","that","this","these","those","you","your","our","their",
+        "what","which","who","when","where","why","how","does","did","can","could","should","would",
+        "will","not","all","any","some","into","out","over","under","about","than","then","there",
+        "here","has","have","had","are","was","were","been","being","its","just","also","very",
+        "but","they","them","she","him","her","his","yes","yep","yeah","okay","sure","thanks",
+        "please","more","most","only","like","info","warn","debug","error","true","false","null"
+    };
+    for (size_t i = 0u; i < sizeof(SW) / sizeof(SW[0]); ++i) {
+        if (strlen(SW[i]) == n && memcmp(SW[i], w, n) == 0) return 1;
+    }
+    return 0;
+}
+
+/* Score a candidate slice on cartridge-IDF * prompt-novelty (deduplicating repeated words inside the slice) */
+static inline float engram_focus_score_slice_salience(
+    const char *s, size_t len,
+    const EngramPromptTfMap *tf,
+    EngramTermIdfCb idf_cb, const void *cb_ctx,
+    size_t *peak_rel_out,
+    float *novel_prose_out
+) {
+    uint64_t seen[64];
+    size_t n_seen = 0u;
+    float cart_sc = 0.0f;
+    float best_tok_sc = 0.0f;
+    size_t peak_rel = len / 2u;
+    size_t alpha_chars = 0u, non_prose_chars = 0u;
+    uint32_t novel_prose_words = 0u, total_words = 0u;
+
+    for (size_t k = 0u; k < len; ++k) {
+        unsigned char b = (unsigned char)s[k];
+        if (isalpha(b) || b >= 0x80u) alpha_chars++;
+        else if (!isspace(b) && b != '.' && b != ',' && b != '?' && b != '!' && b != '\'' && b != '-') non_prose_chars++;
+    }
+
+    size_t i = 0u;
+    while (i < len) {
+        while (i < len && !(isalnum((unsigned char)s[i]) || s[i] == '_' || s[i] == '-')) i++;
+        size_t st = i;
+        while (i < len && (isalnum((unsigned char)s[i]) || s[i] == '_' || s[i] == '-')) i++;
+        size_t ed = i;
+        while (st < ed && s[st] == '-') st++;
+        while (ed > st && s[ed - 1u] == '-') ed--;
+        if (ed <= st) continue;
+        size_t tl = ed - st;
+        total_words++;
+        if (tl < 2u) continue;
+        size_t cl = (tl < 47u) ? tl : 47u;
+        char low[48], und[48];
+        int has_dash = 0, all_alpha = 1;
+        for (size_t k = 0u; k < cl; ++k) {
+            unsigned char ch = (unsigned char)s[st + k];
+            if (!isalpha(ch)) all_alpha = 0;
+            char lc = (char)tolower(ch);
+            low[k] = lc;
+            if (lc == '-') { has_dash = 1; und[k] = '_'; }
+            else und[k] = lc;
+        }
+        low[cl] = '\0'; und[cl] = '\0';
+
+        uint64_t hv = engram_focus_fnv1a(low, cl);
+        int dup = 0;
+        for (size_t u = 0u; u < n_seen; ++u) if (seen[u] == hv) { dup = 1; break; }
+        if (dup) continue;
+        if (n_seen < 64u) seen[n_seen++] = hv;
+
+        uint16_t ptf = engram_prompt_tf_count(tf, low, cl);
+        float nov = engram_prompt_tf_weight(tf, low, cl);
+        if (all_alpha && cl >= 4u && ptf <= 1u && !engram_focus_is_basic_stop(low, cl)) {
+            novel_prose_words++;
+            if (best_tok_sc <= 0.0f) peak_rel = st;
+        }
+
+        if (idf_cb && !engram_focus_is_basic_stop(low, cl)) {
+            int is_cid = 0;
+            float idf = idf_cb(cb_ctx, low, cl, &is_cid);
+            if (idf <= 0.0f && has_dash) {
+                idf = idf_cb(cb_ctx, und, cl, &is_cid);
+            }
+            if (idf > 0.0f) {
+                if (ptf >= 4u) is_cid = 0;
+                float tsc = idf * nov * (is_cid ? 2.2f : 1.0f);
+                cart_sc += tsc;
+                if (tsc > best_tok_sc) {
+                    best_tok_sc = tsc;
+                    peak_rel = st;
+                }
+            }
+        }
+    }
+
+    if (peak_rel_out) *peak_rel_out = peak_rel;
+    if (novel_prose_out) {
+        float prose_ratio = (alpha_chars + non_prose_chars > 0u)
+                          ? ((float)alpha_chars / (float)(alpha_chars + non_prose_chars))
+                          : 0.0f;
+        float prose_mult = (prose_ratio >= 0.72f) ? 1.0f : ((prose_ratio >= 0.55f) ? 0.45f : 0.15f);
+        float nsc = (total_words >= 4u) ? ((float)novel_prose_words * prose_mult) : 0.0f;
+        *novel_prose_out = nsc;
+    }
+    return cart_sc;
+}
+
+static inline void engram_focus_add_win(
+    EngramFocusPlan *plan,
+    const char *src, size_t seg_start, size_t seg_len,
+    uint8_t kind, float salience,
+    const EngramPromptTfMap *tf
+) {
+    if (!plan || !src || seg_len == 0u || plan->n_wins >= ENGRAM_FOCUS_MAX_WINS) return;
+    size_t a = seg_start, b = seg_start + seg_len;
+    while (a < b && isspace((unsigned char)src[a])) a++;
+    while (b > a && isspace((unsigned char)src[b - 1u])) b--;
+    a = engram_focus_snap_utf8_fwd(src, b, a);
+    b = engram_focus_snap_utf8_back(src, seg_start + seg_len, b);
+    if (b <= a) return;
+    size_t n = b - a;
+    if (n >= ENGRAM_FOCUS_WIN_CAP) {
+        n = ENGRAM_FOCUS_WIN_CAP - 1u;
+        n = engram_focus_snap_utf8_back(src + a, b - a, n);
+        /* Avoid chopping mid-ASCII-word */
+        size_t back = n;
+        while (back > 64u && !isspace((unsigned char)src[a + back])) back--;
+        if (back > 64u) n = back;
+    }
+    if (engram_focus_count_content_chars(src + a, n) < 3u) return;
+
+    /* Deduplicate near-identical / overlapping windows */
+    for (uint32_t i = 0u; i < plan->n_wins; ++i) {
+        uint32_t ps = plan->wins[i].start_off;
+        uint32_t pe = ps + (uint32_t)plan->wins[i].len;
+        uint32_t cs = (uint32_t)a, ce = (uint32_t)(a + n);
+        uint32_t ov_s = (ps > cs) ? ps : cs;
+        uint32_t ov_e = (pe < ce) ? pe : ce;
+        if (ov_e > ov_s) {
+            uint32_t ov = ov_e - ov_s;
+            uint32_t mn = ((uint32_t)n < (uint32_t)plan->wins[i].len) ? (uint32_t)n : (uint32_t)plan->wins[i].len;
+            if (mn > 0u && ov * 100u >= mn * 78u) {
+                if (salience > plan->wins[i].salience) plan->wins[i].salience = salience;
+                return;
+            }
+        }
+    }
+
+    EngramFocusWin *dst = &plan->wins[plan->n_wins++];
+    memcpy(dst->text, src + a, n);
+    dst->text[n] = '\0';
+    dst->len = (uint16_t)n;
+    dst->novel_words = engram_focus_count_novel_words(dst->text, n, tf);
+    dst->start_off = (uint32_t)a;
+    dst->kind = kind;
+    dst->salience = salience;
+}
+
+/* Focal-trim a sliding window around `abs_peak` to its enclosing line or 1..2 sentences (<= 190 chars) */
+static inline void engram_focus_focal_bounds(
+    const char *body, size_t blen,
+    size_t win_s, size_t win_e, size_t abs_peak,
+    size_t *out_s, size_t *out_e
+) {
+    if (abs_peak < win_s || abs_peak >= win_e) abs_peak = win_s + (win_e - win_s) / 2u;
+    /* Find enclosing line first */
+    size_t ls = abs_peak;
+    while (ls > win_s && body[ls - 1u] != '\n' && (abs_peak - ls) < 120u) ls--;
+    size_t le = abs_peak;
+    while (le < win_e && body[le] != '\n' && (le - abs_peak) < 140u) le++;
+    /* If line is very short (< 48 chars), allow expanding up to 1 adjacent line within window */
+    if (le - ls < 48u) {
+        if (le + 1u < win_e && body[le] == '\n') {
+            size_t le2 = le + 1u;
+            while (le2 < win_e && body[le2] != '\n' && (le2 - ls) < 190u) le2++;
+            le = le2;
+        }
+        if (le - ls < 48u && ls > win_s + 1u && body[ls - 1u] == '\n') {
+            size_t ls2 = ls - 1u;
+            while (ls2 > win_s && body[ls2 - 1u] != '\n' && (le - ls2) < 190u) ls2--;
+            ls = ls2;
+        }
+    }
+    /* Cap to <= 190 chars on word/sentence boundary around abs_peak */
+    if (le - ls > 190u) {
+        size_t ns = (abs_peak > ls + 80u) ? (abs_peak - 80u) : ls;
+        while (ns > ls && !isspace((unsigned char)body[ns])) ns--;
+        size_t ne = (ns + 190u < le) ? (ns + 190u) : le;
+        while (ne > ns + 48u && ne < le && !isspace((unsigned char)body[ne])) ne--;
+        ls = ns; le = ne;
+    }
+    if (ls > blen) ls = blen;
+    if (le > blen) le = blen;
+    *out_s = ls;
+    *out_e = le;
+}
+
+/*
+ * Stage A2: Extract `<= 8` focused candidate windows from ANY sanitized prompt (`0` heap allocs!).
+ * For short prompts (`blen <= 280` after Stage A1), emits 1 exact window (`is_long_unstructured = 0`).
+ */
+static inline void engram_prompt_extract_windows(
+    const char *body, size_t blen,
+    int had_xml_wrapper, int had_user_intent_tag, int stripped_empty,
+    const EngramPromptTfMap *tf,
+    EngramTermIdfCb idf_cb, const void *cb_ctx,
+    EngramFocusPlan *plan
+) {
+    memset(plan, 0, sizeof(*plan));
+    plan->had_xml_wrapper = had_xml_wrapper;
+    plan->had_user_intent_tag = had_user_intent_tag;
+    plan->stripped_empty = stripped_empty;
+    plan->focused_len = blen;
+
+    if (stripped_empty || !body || blen == 0u) return;
+
+    if (blen <= ENGRAM_FOCUS_LONG_THRESHOLD) {
+        engram_focus_add_win(plan, body, 0u, blen,
+                             had_xml_wrapper ? ENGRAM_WIN_KIND_UNWRAPPED : ENGRAM_WIN_KIND_FULL,
+                             10.0f, NULL);
+        plan->is_long_unstructured = 0;
+        return;
+    }
+
+    plan->is_long_unstructured = 1;
+
+    /* 1. Extract `?`-terminated real question sentences (up to 32 candidates, keep best 3!) */
+    typedef struct { size_t s, l; float sc; } QSpan;
+    QSpan qspans[32];
+    size_t n_qs = 0u;
+    for (size_t i = 0u; i < blen && n_qs < 32u; ++i) {
+        if (body[i] != '?') continue;
+        /* Skip URL query params (`http://...?x=1`) and ternary operators (`a?b:c`) */
+        if (i + 1u < blen) {
+            unsigned char nxt = (unsigned char)body[i + 1u];
+            if (isalnum(nxt) || nxt == '=' || nxt == '&' || nxt == '/' || nxt == '_') continue;
+        }
+        /* Check if inside a URL token (`://` without intervening whitespace) */
+        int in_url = 0;
+        for (size_t bk = i; bk > 0u && (i - bk) < 96u; --bk) {
+            if (isspace((unsigned char)body[bk - 1u])) break;
+            if (bk >= 3u && body[bk - 3u] == ':' && body[bk - 2u] == '/' && body[bk - 1u] == '/') {
+                in_url = 1;
+                break;
+            }
+        }
+        if (in_url) continue;
+
+        size_t s = i;
+        while (s > 0u && (i - s) < 220u) {
+            char prev = body[s - 1u];
+            if (prev == '\n') break;
+            if ((i - s) >= 20u && (prev == '.' || prev == '!' || prev == '?') && isspace((unsigned char)body[s])) break;
+            s--;
+        }
+        while (s < i && isspace((unsigned char)body[s])) s++;
+        /* Trim short (<= 48 B) zero-salience speaker/preamble prefix before `:` (e.g. Slack `[14:22] @alex:` or `Quick question:`) */
+        {
+            size_t scan_lim = (s + 48u < i) ? (s + 48u) : i;
+            size_t colon_pos = 0u;
+            for (size_t cp = s + 2u; cp < scan_lim; ++cp) {
+                if (body[cp] == ':' && cp + 1u < i && isspace((unsigned char)body[cp + 1u])) {
+                    colon_pos = cp;
+                }
+            }
+            if (colon_pos > s && engram_focus_count_content_chars(body + colon_pos + 1u, (i + 1u) - (colon_pos + 1u)) >= 12u) {
+                float pfx_sc = engram_focus_score_slice_salience(body + s, colon_pos - s, tf, idf_cb, cb_ctx, NULL, NULL);
+                if (pfx_sc <= 0.01f) {
+                    s = colon_pos + 1u;
+                    while (s < i && isspace((unsigned char)body[s])) s++;
+                }
+            }
+        }
+        size_t ql = (i + 1u) - s;
+        if (engram_focus_count_content_chars(body + s, ql) < 4u) continue;
+        float nov_p = 0.0f;
+        float qsc = engram_focus_score_slice_salience(body + s, ql, tf, idf_cb, cb_ctx, NULL, &nov_p);
+        qspans[n_qs].s = s;
+        qspans[n_qs].l = ql;
+        qspans[n_qs].sc = qsc + 0.15f * nov_p;
+        n_qs++;
+    }
+    if (n_qs > 0u) {
+        /* Always include the highest-salience question, the final question, and 1 more distinct question (<= 3) */
+        size_t best_q = 0u;
+        for (size_t q = 1u; q < n_qs; ++q) {
+            if (qspans[q].sc >= qspans[best_q].sc) best_q = q;
+        }
+        engram_focus_add_win(plan, body, qspans[best_q].s, qspans[best_q].l, ENGRAM_WIN_KIND_QUESTION, qspans[best_q].sc + 2.0f, tf);
+        if (n_qs - 1u != best_q) {
+            engram_focus_add_win(plan, body, qspans[n_qs - 1u].s, qspans[n_qs - 1u].l, ENGRAM_WIN_KIND_QUESTION, qspans[n_qs - 1u].sc + 1.5f, tf);
+        }
+        if (n_qs >= 2u) {
+            /* Add next highest-salience remaining question (or opening question) */
+            size_t sec_q = 0u;
+            float sec_sc = -1.0f;
+            for (size_t q = 0u; q < n_qs; ++q) {
+                if (q == best_q || q == n_qs - 1u) continue;
+                if (qspans[q].sc > sec_sc) { sec_sc = qspans[q].sc; sec_q = q; }
+            }
+            if (sec_sc >= 0.0f) {
+                engram_focus_add_win(plan, body, qspans[sec_q].s, qspans[sec_q].l, ENGRAM_WIN_KIND_QUESTION, qspans[sec_q].sc + 1.0f, tf);
+            }
+        }
+    }
+
+    /* 2. Tail paragraph (final ~192 chars / last blank-line-delimited block) */
+    {
+        size_t te = blen;
+        while (te > 0u && isspace((unsigned char)body[te - 1u])) te--;
+        size_t ts = (te > 192u) ? (te - 192u) : 0u;
+        /* Look for last `\n\n` inside the tail region to isolate the clean final paragraph */
+        for (size_t p = te; p > ts + 16u; --p) {
+            if (body[p - 1u] == '\n' && body[p - 2u] == '\n') {
+                if (engram_focus_count_content_chars(body + p, te - p) >= 8u) {
+                    ts = p;
+                    break;
+                }
+            }
+        }
+        if (ts > 0u && !isspace((unsigned char)body[ts - 1u])) {
+            while (ts < te && !isspace((unsigned char)body[ts])) ts++;
+        }
+        float nov_p = 0.0f;
+        float tsc = engram_focus_score_slice_salience(body + ts, te - ts, tf, idf_cb, cb_ctx, NULL, &nov_p);
+        engram_focus_add_win(plan, body, ts, te - ts, ENGRAM_WIN_KIND_TAIL, tsc + 0.25f * nov_p + 0.5f, tf);
+    }
+
+    /* 3. Head paragraph (opening ~192 chars / first blank-line-delimited block) */
+    {
+        size_t hs = 0u;
+        while (hs < blen && isspace((unsigned char)body[hs])) hs++;
+        size_t he = (hs + 192u < blen) ? (hs + 192u) : blen;
+        for (size_t p = hs + 24u; p + 1u < he; ++p) {
+            if (body[p] == '\n' && body[p + 1u] == '\n') { he = p; break; }
+        }
+        if (he < blen && !isspace((unsigned char)body[he])) {
+            while (he > hs + 32u && !isspace((unsigned char)body[he - 1u])) he--;
+        }
+        float nov_p = 0.0f;
+        float hsc = engram_focus_score_slice_salience(body + hs, he - hs, tf, idf_cb, cb_ctx, NULL, &nov_p);
+        engram_focus_add_win(plan, body, hs, he - hs, ENGRAM_WIN_KIND_HEAD, hsc + 0.20f * nov_p + 0.2f, tf);
+    }
+
+    /* 4. Streaming 48-word sliding windows (stride 24) across ENTIRE body (catches middle needles!) */
+    typedef struct { size_t ws, we, peak; float sc; } SlideCand;
+    SlideCand top_cart[3];
+    SlideCand top_novel;
+    memset(top_cart, 0, sizeof(top_cart));
+    memset(&top_novel, 0, sizeof(top_novel));
+    int n_tcart = 0, has_tnovel = 0;
+
+    size_t ring_s[64], ring_e[64];
+    uint32_t w_cnt = 0u;
+    uint32_t next_eval = 48u;
+    size_t pos = 0u;
+    while (pos < blen) {
+        while (pos < blen && isspace((unsigned char)body[pos])) pos++;
+        if (pos >= blen) break;
+        size_t ws = pos;
+        while (pos < blen && !isspace((unsigned char)body[pos])) pos++;
+        size_t we = pos;
+        ring_s[w_cnt & 63u] = ws;
+        ring_e[w_cnt & 63u] = we;
+        w_cnt++;
+
+        if (w_cnt == next_eval || pos >= blen) {
+            uint32_t win_w = (w_cnt >= 48u) ? 48u : w_cnt;
+            size_t b0 = ring_s[(w_cnt - win_w) & 63u];
+            size_t b1 = ring_e[(w_cnt - 1u) & 63u];
+            if (b1 > b0 && b1 - b0 > 1024u) b0 = b1 - 1024u;
+            size_t pk_rel = 0u;
+            float nov_p = 0.0f;
+            float csc = engram_focus_score_slice_salience(body + b0, b1 - b0, tf, idf_cb, cb_ctx, &pk_rel, &nov_p);
+            size_t abs_pk = b0 + pk_rel;
+
+            if (csc > 0.5f) {
+                /* Insert into top-3 non-overlapping cartridge-salience sliding windows */
+                int ov_idx = -1;
+                for (int u = 0; u < n_tcart; ++u) {
+                    if (b0 < top_cart[u].we && b1 > top_cart[u].ws) { ov_idx = u; break; }
+                }
+                if (ov_idx >= 0) {
+                    if (csc > top_cart[ov_idx].sc) {
+                        top_cart[ov_idx].ws = b0; top_cart[ov_idx].we = b1;
+                        top_cart[ov_idx].peak = abs_pk; top_cart[ov_idx].sc = csc;
+                    }
+                } else if (n_tcart < 3) {
+                    top_cart[n_tcart].ws = b0; top_cart[n_tcart].we = b1;
+                    top_cart[n_tcart].peak = abs_pk; top_cart[n_tcart].sc = csc;
+                    n_tcart++;
+                } else {
+                    int mi = 0;
+                    for (int u = 1; u < 3; ++u) if (top_cart[u].sc < top_cart[mi].sc) mi = u;
+                    if (csc > top_cart[mi].sc) {
+                        top_cart[mi].ws = b0; top_cart[mi].we = b1;
+                        top_cart[mi].peak = abs_pk; top_cart[mi].sc = csc;
+                    }
+                }
+            }
+            if (nov_p > top_novel.sc) {
+                top_novel.ws = b0; top_novel.we = b1;
+                top_novel.peak = abs_pk; top_novel.sc = nov_p;
+                has_tnovel = 1;
+            }
+            if (w_cnt == next_eval) next_eval += 24u;
+        }
+    }
+
+    /* Sort top_cart descending by score */
+    for (int a = 1; a < n_tcart; ++a) {
+        SlideCand tmp = top_cart[a];
+        int b = a;
+        while (b > 0 && top_cart[b - 1].sc < tmp.sc) { top_cart[b] = top_cart[b - 1]; b--; }
+        top_cart[b] = tmp;
+    }
+    int cart_lim = (has_tnovel && top_novel.sc >= 3.0f && plan->n_wins + 1u >= ENGRAM_FOCUS_MAX_WINS) ? 0
+                 : ((has_tnovel && top_novel.sc >= 3.0f && n_tcart > 2) ? 2 : n_tcart);
+    for (int u = 0; u < cart_lim && plan->n_wins < ENGRAM_FOCUS_MAX_WINS; ++u) {
+        size_t fs = 0u, fe = 0u;
+        engram_focus_focal_bounds(body, blen, top_cart[u].ws, top_cart[u].we, top_cart[u].peak, &fs, &fe);
+        engram_focus_add_win(plan, body, fs, fe - fs, ENGRAM_WIN_KIND_SLIDE, top_cart[u].sc, tf);
+    }
+    if (has_tnovel && top_novel.sc >= 3.0f && plan->n_wins < ENGRAM_FOCUS_MAX_WINS) {
+        size_t fs = 0u, fe = 0u;
+        engram_focus_focal_bounds(body, blen, top_novel.ws, top_novel.we, top_novel.peak, &fs, &fe);
+        engram_focus_add_win(plan, body, fs, fe - fs, ENGRAM_WIN_KIND_SLIDE, 0.35f * top_novel.sc, tf);
+    }
+}
+
 #endif /* ENGRAM_NORM_H */

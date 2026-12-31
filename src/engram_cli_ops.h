@@ -5015,7 +5015,7 @@ static void cart_filter_exact_explicit_ids(
 }
 
 /* Shared calibrated hybrid EGB1/EGB2 + lexical search used by `enrich`, `enrich --adaptive-k/--hops`, and `mcp`! */
-static int cart_egb_hybrid_search_c11(
+static int cart_egb_hybrid_search_ex_c11(
     const EngramCart *cart,
     const EngramBertModel *bm_loaded, /* optional already-loaded model (e.g. MCP); if NULL, loads model_path on demand */
     const char *model_path,
@@ -5025,10 +5025,15 @@ static int cart_egb_hybrid_search_c11(
     const EngramQueryFilter *qf,
     int max_k,
     int neural_always,
+    const EngramPromptTfMap *prompt_tf,
+    int is_long_haystack,
+    int is_question_win,
+    int *out_bert_tokens,
     CartEgbSearchRes *out
 ) {
     memset(out, 0, sizeof(*out));
     for (int i = 0; i < 8; ++i) out->ids[i] = -1;
+    if (out_bert_tokens) *out_bert_tokens = 0;
     if (max_k < 1) max_k = 1;
     if (max_k > 8) max_k = 8;
 
@@ -5041,9 +5046,9 @@ static int cart_egb_hybrid_search_c11(
         return 0;
     }
 
-    /* Stage 1: < 0.5 ms lexical fast-path with coverage & exact-CID tracking */
+    /* Stage 1: < 0.5 ms lexical fast-path with coverage, exact-hit & exact-CID tracking */
     CandScore lc[32];
-    int nl = cart_score_lexical_c11(cart, hy_prompt, dh, bh, qf, lc, 32);
+    int nl = cart_score_lexical_ex_c11(cart, hy_prompt, dh, bh, qf, prompt_tf, lc, 32);
     int lex_ids[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
     float lex_sc[8] = {0}, lex_cov[8] = {0};
     int lex_cid[8] = {0};
@@ -5053,17 +5058,54 @@ static int cart_egb_hybrid_search_c11(
                                 &n_lex_dedup, max_k, lc[i].idx, lc[i].score, 0.0f, lc[i].cov, lc[i].has_cid_hit);
     }
 
+    int lex_ehcnt0 = 0;
+    uint16_t lex_melen0 = 0u;
+    if (n_lex_dedup > 0) {
+        for (int i = 0; i < nl; ++i) {
+            if (lc[i].idx == lex_ids[0]) {
+                lex_ehcnt0 = lc[i].exact_hit_cnt;
+                lex_melen0 = lc[i].max_exact_len;
+                break;
+            }
+        }
+    }
+    int has_qmark = (san_prompt && strchr(san_prompt, '?') != NULL) ? 1 : 0;
+
     float nfloor = cart->noise.noise_floor;
     float bypass_floor = (nfloor * 1.15f > 1.80f) ? (nfloor * 1.15f) : 1.80f;
-    int can_bypass = (!neural_always && n_lex_dedup > 0 &&
-                      (lex_cov[0] >= 0.55f || lex_cid[0]) &&
-                      lex_sc[0] >= bypass_floor &&
-                      (n_lex_dedup < 2 || (lex_sc[0] - lex_sc[1]) >= 0.35f));
+    /* Never bypass neural on: (1) 100%-typo-synthesized guesses, (2) a single short common word
+     * on small/medium cartridges (<1000 slots), or (3) single-word matches inside a long haystack! */
+    int small_single_short_bypass_block = (cart->hdr->n_slots < 1000u && !lex_cid[0] &&
+                                           !has_qmark && lex_ehcnt0 <= 1 && lex_melen0 <= 5u);
+    int can_bypass = 0;
+    if (!neural_always && n_lex_dedup > 0 && (lex_ehcnt0 >= 1 || lex_cid[0]) && !small_single_short_bypass_block) {
+        if (is_long_haystack) {
+            can_bypass = ((lex_cid[0] || (lex_ehcnt0 >= 2 && lex_cov[0] >= 0.55f)) &&
+                          lex_sc[0] >= bypass_floor * 1.15f &&
+                          (n_lex_dedup < 2 || (lex_sc[0] - lex_sc[1]) >= 0.45f));
+        } else {
+            can_bypass = ((lex_cov[0] >= 0.55f || lex_cid[0]) &&
+                          lex_sc[0] >= bypass_floor &&
+                          (n_lex_dedup < 2 || (lex_sc[0] - lex_sc[1]) >= 0.35f));
+        }
+    }
 
     if (can_bypass) {
         out->mode_name = "egb1_fastpath_bypass_c11";
-        out->n = n_lex_dedup;
-        for (int i = 0; i < n_lex_dedup; ++i) { out->ids[i] = lex_ids[i]; out->scores[i] = lex_sc[i]; }
+        int kept = 0;
+        for (int i = 0; i < n_lex_dedup; ++i) {
+            if (i > 0 && lex_ehcnt0 >= 1) {
+                int i_eh = 0;
+                for (int k = 0; k < nl; ++k) {
+                    if (lc[k].idx == lex_ids[i]) { i_eh = lc[k].exact_hit_cnt; break; }
+                }
+                if (i_eh == 0 && !lex_cid[i]) continue;
+            }
+            out->ids[kept] = lex_ids[i];
+            out->scores[kept] = lex_sc[i];
+            kept++;
+        }
+        out->n = kept;
         cart_filter_exact_explicit_ids(cart, san_prompt, strlen(san_prompt), out->ids, out->scores, NULL, &out->n);
         return 0;
     }
@@ -5079,8 +5121,33 @@ static int cart_egb_hybrid_search_c11(
     }
     if (!bm) {
         out->mode_name = "fastpath_c11";
-        out->n = n_lex_dedup;
-        for (int i = 0; i < n_lex_dedup; ++i) { out->ids[i] = lex_ids[i]; out->scores[i] = lex_sc[i]; }
+        if (is_long_haystack) {
+            /* In lexical-only long-haystack mode, require genuine novel multi-term/CID or question hit */
+            int lex_ok = (n_lex_dedup > 0 && lex_sc[0] >= nfloor &&
+                          (lex_cid[0] || lex_ehcnt0 >= 2 ||
+                           (is_question_win && lex_ehcnt0 >= 1 && lex_cov[0] >= 0.55f)));
+            if (!lex_ok) {
+                out->n = 0;
+                out->abstained = 1;
+                out->stop_reason = "abstained_below_noise_floor";
+                return 0;
+            }
+        }
+        int kept = 0;
+        for (int i = 0; i < n_lex_dedup; ++i) {
+            if (i > 0 && lex_ehcnt0 >= 1) {
+                int i_eh = 0;
+                for (int k = 0; k < nl; ++k) {
+                    if (lc[k].idx == lex_ids[i]) { i_eh = lc[k].exact_hit_cnt; break; }
+                }
+                if (i_eh == 0 && !lex_cid[i]) continue;
+            }
+            out->ids[kept] = lex_ids[i];
+            out->scores[kept] = lex_sc[i];
+            kept++;
+        }
+        out->n = kept;
+        cart_filter_exact_explicit_ids(cart, san_prompt, strlen(san_prompt), out->ids, out->scores, NULL, &out->n);
         return 0;
     }
 
@@ -5091,6 +5158,7 @@ static int cart_egb_hybrid_search_c11(
     float q_emb[1024];
     int nt = 0;
     int odim = engram_bert_encode(bm, enc_in, q_emb, 1024u, &nt);
+    if (out_bert_tokens) *out_bert_tokens = nt;
     if (odim > 0 && cart->k_dim > 0u && cart->k_dim <= (uint32_t)odim && cart->hdr->n_slots > 0u) {
         if (cart->k_dim < (uint32_t)odim) {
             float n2 = 0.0f;
@@ -5139,27 +5207,56 @@ static int cart_egb_hybrid_search_c11(
         if (n_top > 0) {
             float top_lscore = 0.0f;
             int   top_hcnt   = 0;
+            int   top_ehcnt  = 0;
+            uint16_t top_melen = 0u;
             for (int k = 0; k < nl; ++k) {
-                if (lc[k].idx == top_ids[0]) { top_lscore = lc[k].score; top_hcnt = lc[k].hit_cnt; break; }
+                if (lc[k].idx == top_ids[0]) {
+                    top_lscore = lc[k].score;
+                    top_hcnt   = lc[k].hit_cnt;
+                    top_ehcnt  = lc[k].exact_hit_cnt;
+                    top_melen  = lc[k].max_exact_len;
+                    break;
+                }
             }
             float c0 = top_cos[0];
             float exc0 = c0 - mu;
             float z0 = exc0 / sd;
             int abstain = 0;
             if (n_elig < 32u) {
-                if (top_lscore <= 0.0f && c0 < 0.40f) abstain = 1;
+                if (top_ehcnt == 0 && top_lscore <= 0.0f && c0 < 0.40f) abstain = 1;
             } else {
                 float ev_z = sqrtf(2.0f * logf((float)n_elig));
-                int lex_grounded = (top_cid[0] != 0) ||
-                                   (top_cov[0] >= 0.55f && top_lscore >= 2.0f) ||
-                                   (top_cov[0] >= 0.90f && top_lscore >= 0.8f) ||
-                                   (top_hcnt >= 2 && top_cov[0] >= 0.18f && top_lscore >= nfloor * 1.85f && z0 >= 2.0f) ||
-                                   (top_hcnt >= 2 && top_cov[0] >= 0.18f && top_lscore >= nfloor * 2.50f && z0 >= 0.5f) ||
-                                   (top_cov[0] >= 0.18f && top_lscore >= nfloor * 3.50f && z0 >= 0.5f);
+                /* On small/medium cartridges (<1000 slots), a casual short ack without `?` that matches
+                 * at most 1 short common word (e.g. "fix", "run", "ship", "go", "copy") must ALSO have
+                 * neural corroboration instead of bypassing abstention on 1-word coverage=1.0! */
+                int small_single_short = (n_elig < 1000u && !top_cid[0] && !has_qmark &&
+                                          top_ehcnt == 1 && top_melen <= 5u);
+                int lex_grounded = 0;
+                if (is_long_haystack && !is_question_win) {
+                    /* Unstructured non-question sliding window: require novel CID or >= 2 novel exact terms */
+                    lex_grounded = (top_cid[0] != 0) ||
+                                   (top_ehcnt >= 2 && top_cov[0] >= 0.25f && top_lscore >= nfloor * 1.25f) ||
+                                   (top_ehcnt >= 3 && top_lscore >= nfloor * 1.50f) ||
+                                   (top_ehcnt >= 2 && top_cov[0] >= 0.55f && top_lscore >= 2.0f);
+                } else if (!small_single_short) {
+                    int has_exact_or_strong_typo = (top_ehcnt >= 1) ||
+                                                   (top_hcnt >= 2 && top_cov[0] >= 0.35f && z0 >= 2.2f);
+                    lex_grounded = (top_cid[0] != 0) ||
+                                   (has_exact_or_strong_typo &&
+                                    ((top_cov[0] >= 0.55f && top_lscore >= 2.0f) ||
+                                     (top_cov[0] >= 0.90f && top_lscore >= 0.8f) ||
+                                     (n_elig < 1000u && top_ehcnt >= 2 && top_cov[0] >= 0.14f && top_lscore >= nfloor * 1.25f && z0 >= ev_z * 0.75f) ||
+                                     (top_hcnt >= 2 && top_cov[0] >= 0.18f && top_lscore >= nfloor * 1.85f && z0 >= 2.0f) ||
+                                     (top_hcnt >= 2 && top_cov[0] >= 0.18f && top_lscore >= nfloor * 2.50f && z0 >= 0.5f) ||
+                                     (top_cov[0] >= 0.18f && top_lscore >= nfloor * 3.50f && z0 >= 0.5f)));
+                }
                 if (!lex_grounded) {
+                    float small_c_floor = is_egb2 ? 0.680f : 0.740f;
                     if ((z0 < ev_z + 0.10f && exc0 < 0.225f) ||
                         (top_cov[0] < 0.45f && exc0 < 0.200f && c0 < (is_egb2 ? 0.640f : 0.700f)) ||
-                        (n_elig >= 1000u && top_lscore <= 0.0f && exc0 < 0.235f && c0 < (is_egb2 ? 0.620f : 0.665f))) {
+                        (n_elig >= 1000u && top_ehcnt == 0 && exc0 < 0.235f && c0 < (is_egb2 ? 0.620f : 0.665f)) ||
+                        (n_elig < 1000u && (top_ehcnt == 0 || small_single_short) && exc0 < 0.170f && c0 < small_c_floor) ||
+                        (is_long_haystack && !is_question_win && (z0 < ev_z + 0.40f || exc0 < 0.195f))) {
                         abstain = 1;
                     }
                 }
@@ -5187,6 +5284,278 @@ static int cart_egb_hybrid_search_c11(
     return 0;
 }
 
+/*
+ * Unified Long-Prompt Needle-in-a-Haystack Search (Stage A1 XML Unwrap + Stage A2 Sliding-Window MaxSim):
+ * Handles short prompts (<280 chars) with ZERO extra overhead and 5K..32K XML-wrapped OR raw unstructured
+ * prompts in < 15 ms p50 across `enrich`, `--adaptive-k`, `--hops adaptive`, and `mcp`!
+ */
+static int cart_search_long_prompt_c11(
+    const EngramCart *cart,
+    const EngramBertModel *bm_loaded,
+    const char *model_path,
+    const char *raw_san,
+    size_t raw_san_len,
+    uint64_t dh, uint64_t bh,
+    const EngramQueryFilter *qf,
+    int max_k,
+    int neural_always,
+    CartEgbSearchRes *out,
+    char *best_win_out,
+    size_t best_win_cap
+) {
+    memset(out, 0, sizeof(*out));
+    for (int i = 0; i < 8; ++i) out->ids[i] = -1;
+    if (best_win_out && best_win_cap > 0u) best_win_out[0] = '\0';
+
+    char foc_st[4096];
+    char *foc_heap = NULL;
+    char *foc = foc_st;
+    size_t foc_cap = sizeof(foc_st);
+    if (raw_san_len >= sizeof(foc_st)) {
+        foc_cap = raw_san_len + 1u;
+        foc_heap = (char *)malloc(foc_cap);
+        if (!foc_heap) return -1;
+        foc = foc_heap;
+    }
+
+    int had_xml = 0, had_utag = 0, stripped_empty = 0;
+    size_t foc_len = engram_prompt_strip_wrappers(
+        raw_san, raw_san_len, foc, foc_cap, &had_xml, &had_utag, &stripped_empty
+    );
+    if (stripped_empty || foc_len == 0u) {
+        free(foc_heap);
+        out->n = 0;
+        out->abstained = 1;
+        out->mode_name = "abstained_wrapper_only_c11";
+        out->stop_reason = "abstained_wrapper_only";
+        return 0;
+    }
+
+    /* Fast path: short prompts & XML-unwrapped concise user questions (`<= 280` chars) */
+    if (foc_len <= ENGRAM_FOCUS_LONG_THRESHOLD) {
+        char hy_short[ENGRAM_MAX_BLOCK_BYTES];
+        engram_clean_sloppy_prompt(foc, hy_short, sizeof(hy_short));
+        if (best_win_out && best_win_cap > 0u) {
+            size_t cp = (foc_len < best_win_cap - 1u) ? foc_len : (best_win_cap - 1u);
+            memcpy(best_win_out, foc, cp);
+            best_win_out[cp] = '\0';
+        }
+        int rc = cart_egb_hybrid_search_ex_c11(
+            cart, bm_loaded, model_path, foc, hy_short, dh, bh, qf,
+            max_k, neural_always, NULL, 0, 0, NULL, out
+        );
+        free(foc_heap);
+        return rc;
+    }
+
+    /* Long unstructured prompt (`> 280` chars): extract <= 8 compact candidate windows with prompt-TF boilerplate suppression */
+    EngramPromptTfMap ptf;
+    engram_prompt_tf_build(foc, foc_len, &ptf);
+
+    EngramFocusPlan plan;
+    engram_prompt_extract_windows(
+        foc, foc_len, had_xml, had_utag, stripped_empty, &ptf, cart_term_idf_cb, cart, &plan
+    );
+    if (plan.n_wins == 0u) {
+        free(foc_heap);
+        out->n = 0;
+        out->abstained = 1;
+        out->mode_name = "abstained_empty_focus_c11";
+        out->stop_reason = "abstained_below_noise_floor";
+        return 0;
+    }
+
+    /* Pre-score all <= 8 windows lexically (< 0.08 ms total) */
+    float w_lex_sc[ENGRAM_FOCUS_MAX_WINS];
+    float w_lex_cov[ENGRAM_FOCUS_MAX_WINS];
+    int   w_lex_cid[ENGRAM_FOCUS_MAX_WINS];
+    int   w_lex_ehcnt[ENGRAM_FOCUS_MAX_WINS];
+    int   w_unk_id[ENGRAM_FOCUS_MAX_WINS];
+    float w_prio[ENGRAM_FOCUS_MAX_WINS];
+    uint32_t order[ENGRAM_FOCUS_MAX_WINS];
+
+    for (uint32_t wi = 0u; wi < plan.n_wins; ++wi) {
+        const EngramFocusWin *fw = &plan.wins[wi];
+        order[wi] = wi;
+        w_lex_sc[wi] = 0.0f; w_lex_cov[wi] = 0.0f;
+        w_lex_cid[wi] = 0; w_lex_ehcnt[wi] = 0;
+        w_unk_id[wi] = cart_query_has_unknown_explicit_id(cart, fw->text, dh, bh, qf);
+        if (!w_unk_id[wi]) {
+            char hy_w[512];
+            engram_clean_sloppy_prompt(fw->text, hy_w, sizeof(hy_w));
+            CandScore lc[4];
+            int nl = cart_score_lexical_ex_c11(cart, hy_w, dh, bh, qf, &ptf, lc, 4);
+            if (nl > 0) {
+                w_lex_sc[wi] = lc[0].score;
+                w_lex_cov[wi] = lc[0].cov;
+                w_lex_cid[wi] = lc[0].has_cid_hit;
+                w_lex_ehcnt[wi] = lc[0].exact_hit_cnt;
+            }
+        }
+        int is_q_win = (fw->kind == ENGRAM_WIN_KIND_QUESTION) ? 1 : 0;
+        int is_boiler_win = (!is_q_win && fw->novel_words < 2u && w_lex_ehcnt[wi] == 0 && !w_lex_cid[wi]) ? 1 : 0;
+        float kind_b = is_q_win ? 10.0f
+                     : ((fw->kind == ENGRAM_WIN_KIND_TAIL) ? 2.5f
+                     : ((fw->kind == ENGRAM_WIN_KIND_HEAD) ? 1.0f : 0.0f));
+        float nov_b = (fw->novel_words >= 2u) ? (0.40f * (float)(fw->novel_words < 10u ? fw->novel_words : 10u)) : 0.0f;
+        if (w_unk_id[wi]) {
+            w_prio[wi] = -100.0f;
+        } else if (is_boiler_win) {
+            w_prio[wi] = -50.0f;
+        } else {
+            w_prio[wi] = kind_b + nov_b +
+                         (w_lex_cid[wi] ? 12.0f : 0.0f) +
+                         ((w_lex_ehcnt[wi] >= 2) ? (4.5f + w_lex_sc[wi] * 0.45f) : (w_lex_sc[wi] * 0.20f)) +
+                         fw->salience * 0.30f;
+        }
+    }
+
+    /* Sort window indices descending by priority */
+    for (uint32_t a = 1u; a < plan.n_wins; ++a) {
+        uint32_t kv = order[a];
+        uint32_t b = a;
+        while (b > 0u && w_prio[order[b - 1u]] < w_prio[kv]) {
+            order[b] = order[b - 1u];
+            b--;
+        }
+        order[b] = kv;
+    }
+
+    /* Load neural model ONCE (if active) so we NEVER reload across windows! */
+    EngramBertModel local_bm;
+    int owns_bm = 0;
+    const EngramBertModel *bm = bm_loaded;
+    int want_neural = (bm != NULL || (model_path && model_path[0])) ? 1 : 0;
+
+    /* Fast-path lexical bypass check BEFORE loading BERT (0 ms neural cost on crisp CID/multi-term needles!) */
+    float nfloor = cart->noise.noise_floor;
+    float bypass_floor = (nfloor * 1.15f > 1.80f) ? (nfloor * 1.15f) : 1.80f;
+    if (!neural_always && want_neural) {
+        for (uint32_t oi = 0u; oi < plan.n_wins; ++oi) {
+            uint32_t wi = order[oi];
+            if (w_unk_id[wi]) continue;
+            if ((w_lex_cid[wi] || (w_lex_ehcnt[wi] >= 2 && w_lex_cov[wi] >= 0.55f)) &&
+                w_lex_sc[wi] >= bypass_floor * 1.15f) {
+                const EngramFocusWin *fw = &plan.wins[wi];
+                char hy_w[512];
+                engram_clean_sloppy_prompt(fw->text, hy_w, sizeof(hy_w));
+                CartEgbSearchRes cand;
+                if (cart_egb_hybrid_search_ex_c11(
+                        cart, NULL, NULL, fw->text, hy_w, dh, bh, qf,
+                        max_k, 0, &ptf, 1, (fw->kind == ENGRAM_WIN_KIND_QUESTION) ? 1 : 0, NULL, &cand) == 0 &&
+                    cand.n > 0) {
+                    cand.mode_name = "egb1_fastpath_bypass_c11";
+                    *out = cand;
+                    if (best_win_out && best_win_cap > 0u) {
+                        size_t cp = (fw->len < best_win_cap - 1u) ? fw->len : (best_win_cap - 1u);
+                        memcpy(best_win_out, fw->text, cp);
+                        best_win_out[cp] = '\0';
+                    }
+                    free(foc_heap);
+                    return 0;
+                }
+            }
+        }
+    }
+
+    /* Check if ANY non-boilerplate window exists before even loading BERT (0.4 ms pure-log abstain!) */
+    int has_live_win = 0;
+    for (uint32_t wi = 0u; wi < plan.n_wins; ++wi) {
+        if (!w_unk_id[wi] && w_prio[wi] > -40.0f) { has_live_win = 1; break; }
+    }
+    if (!has_live_win) {
+        free(foc_heap);
+        out->n = 0;
+        out->abstained = 1;
+        out->mode_name = want_neural ? "egb1_bert_hybrid_c11" : "fastpath_c11";
+        out->stop_reason = "abstained_boilerplate_only";
+        return 0;
+    }
+
+    if (!bm && model_path && model_path[0]) {
+        if (engram_bert_load(model_path, &local_bm) != 0) {
+            free(foc_heap);
+            return -1;
+        }
+        bm = &local_bm;
+        owns_bm = 1;
+    }
+
+    CartEgbSearchRes best_res;
+    memset(&best_res, 0, sizeof(best_res));
+    for (int i = 0; i < 8; ++i) best_res.ids[i] = -1;
+    float best_ev = -1e30f;
+    uint32_t best_wi = order[0];
+    int found_any = 0;
+    int total_bert_toks = 0;
+    uint32_t eval_ran = 0u;
+    uint32_t max_eval = bm ? 3u : plan.n_wins;
+
+    for (uint32_t oi = 0u; oi < plan.n_wins && eval_ran < max_eval; ++oi) {
+        uint32_t wi = order[oi];
+        if (w_unk_id[wi] || w_prio[wi] <= -40.0f) continue;
+        /* Keep 2-thread CPU latency strictly < 15 ms p50 via token budget! */
+        if (bm && eval_ran >= 2u && (found_any || total_bert_toks >= 56)) break;
+        if (bm && eval_ran >= 1u && total_bert_toks >= 72) break;
+        eval_ran++;
+
+        const EngramFocusWin *fw = &plan.wins[wi];
+        int is_q = (fw->kind == ENGRAM_WIN_KIND_QUESTION) ? 1 : 0;
+        char hy_w[512];
+        engram_clean_sloppy_prompt(fw->text, hy_w, sizeof(hy_w));
+        int wtoks = 0;
+        CartEgbSearchRes wres;
+        int rc = cart_egb_hybrid_search_ex_c11(
+            cart, bm, NULL, fw->text, hy_w, dh, bh, qf,
+            max_k, neural_always, &ptf, 1, is_q, &wtoks, &wres
+        );
+        total_bert_toks += wtoks;
+        if (rc != 0) continue;
+        if (wres.n > 0 && !wres.abstained) {
+            float ev = wres.used_neural
+                     ? ((wres.scores[0] - 0.78f * wres.cos_bg_mean) +
+                        (w_lex_ehcnt[wi] >= 2 ? 0.12f : 0.0f) +
+                        (is_q ? 0.06f : 0.0f))
+                     : (wres.scores[0] + (is_q ? 1.5f : 0.0f));
+            if (!found_any || ev > best_ev) {
+                best_res = wres;
+                best_ev = ev;
+                best_wi = wi;
+                found_any = 1;
+            }
+            /* Early exit after 1st grounded neural hit -> 5..8 ms latency! */
+            if (bm && (w_lex_cid[wi] || w_lex_ehcnt[wi] >= 2 || (is_q && ev >= 0.18f) || ev >= 0.24f)) {
+                break;
+            }
+        }
+    }
+
+    if (owns_bm) engram_bert_free(&local_bm);
+
+    if (found_any) {
+        *out = best_res;
+        if (best_win_out && best_win_cap > 0u) {
+            const EngramFocusWin *bw = &plan.wins[best_wi];
+            size_t cp = (bw->len < best_win_cap - 1u) ? bw->len : (best_win_cap - 1u);
+            memcpy(best_win_out, bw->text, cp);
+            best_win_out[cp] = '\0';
+        }
+    } else {
+        out->n = 0;
+        out->abstained = 1;
+        out->mode_name = bm ? ((bm->hdr.magic == MAGIC_BERT_EGB2) ? "egb2_bert_hybrid_c11" : "egb1_bert_hybrid_c11") : "fastpath_c11";
+        out->stop_reason = bm ? "abstained_neural_below_ev_floor" : "abstained_below_noise_floor";
+        if (best_win_out && best_win_cap > 0u) {
+            const EngramFocusWin *bw = &plan.wins[order[0]];
+            size_t cp = (bw->len < best_win_cap - 1u) ? bw->len : (best_win_cap - 1u);
+            memcpy(best_win_out, bw->text, cp);
+            best_win_out[cp] = '\0';
+        }
+    }
+    free(foc_heap);
+    return 0;
+}
+
 static int cmd_enrich_cli(
     const char *cart_path,
     const char *prompt,
@@ -5202,14 +5571,24 @@ static int cmd_enrich_cli(
 ) {
     double t0 = engram_os_now_ms();
     size_t plen = strlen(prompt);
-    if (plen >= ENGRAM_MAX_MCP_LINE_BYTES) {
+    if (plen >= ENGRAM_MAX_PROMPT_BYTES) {
         printf("{\"cmd\":\"enrich\",\"blocked_sec\":false,\"error\":\"prompt_too_large\",\"bytes\":%zu,\"top3\":[-1,-1,-1],\"blocks\":[]}\n", plen);
         return 3;
     }
-    char san[ENGRAM_MAX_BLOCK_BYTES], hy[ENGRAM_MAX_BLOCK_BYTES];
+    char san_st[ENGRAM_MAX_BLOCK_BYTES];
+    char *san_heap = NULL;
+    char *san = san_st;
+    size_t san_cap = sizeof(san_st);
+    if (plen >= sizeof(san_st)) {
+        san_cap = plen + 1u;
+        san_heap = (char *)malloc(san_cap);
+        if (!san_heap) return 1;
+        san = san_heap;
+    }
     size_t sl = 0;
-    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, sizeof(san), &sl);
+    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, san_cap, &sl);
     if (sr.blocked) {
+        free(san_heap);
         if (wi_enabled) {
             printf("{\"cmd\":\"enrich\",\"blocked_sec\":true,\"reason\":\"%s\",\"category\":\"%s\",\"top3\":[-1,-1,-1],"
                    "\"write_intent_score\":0.000,\"write_intent_band\":\"ignore\",\"write_intent_nudge\":false,\"write_intent_confirm\":false,\"write_intent_tokens\":0,\"nudge\":null,\"blocks\":[]}\n",
@@ -5220,16 +5599,17 @@ static int cmd_enrich_cli(
         }
         return 0;
     }
-    engram_clean_sloppy_prompt(san, hy, sizeof(hy));
 
     EngramQueryFilter qf;
     if (!engram_query_filter_init(&qf, as_of_s, scope_s, 1)) {
+        free(san_heap);
         fprintf(stderr, "enrich: invalid --as-of value: %s\n", as_of_s ? as_of_s : "");
         return 1;
     }
 
     EngramCart cart;
     if (load_cartridge(cart_path, &cart) != 0) {
+        free(san_heap);
         fprintf(stderr, "enrich: failed to load %s\n", cart_path);
         return 1;
     }
@@ -5242,6 +5622,10 @@ static int cmd_enrich_cli(
     const char *mode = "fastpath_c11";
     int has_qvec = 0;
     float qvec_buf[ENGRAM_WI_DIM];
+    char best_win[ENGRAM_MAX_BLOCK_BYTES];
+    char hy[ENGRAM_MAX_BLOCK_BYTES];
+    best_win[0] = '\0';
+    hy[0] = '\0';
 
     /* Auto-detect EGB1 (WordPiece BERT/LEAF) / EGB2 (SentencePiece XLM-R) vs ENG2 (SmolLM2) when --model / --weights is passed! */
     int is_egb1_model = 0;
@@ -5256,8 +5640,10 @@ static int cmd_enrich_cli(
 
     if (is_egb1_model) {
         CartEgbSearchRes hres;
-        if (cart_egb_hybrid_search_c11(&cart, NULL, weights_path, san, hy, dh, bh, &qf, 3, neural_always, &hres) != 0) {
+        if (cart_search_long_prompt_c11(&cart, NULL, weights_path, san, sl, dh, bh, &qf, 3, neural_always,
+                                        &hres, best_win, sizeof(best_win)) != 0) {
             free_cartridge(&cart);
+            free(san_heap);
             fprintf(stderr, "enrich: failed to load EGB1/EGB2 BERT model %s\n", weights_path);
             return 1;
         }
@@ -5265,7 +5651,11 @@ static int cmd_enrich_cli(
         n_top = hres.n;
         for (int i = 0; i < n_top && i < 3; ++i) top3[i] = hres.ids[i];
         top_score = (n_top > 0) ? hres.scores[0] : 0.0f;
+        engram_clean_sloppy_prompt(best_win[0] ? best_win : san, hy, sizeof(hy));
     } else if (weights_path && weights_path[0] && tok_path && tok_path[0]) {
+        int had_w = 0, had_u = 0, sempty = 0;
+        (void)engram_prompt_strip_wrappers(san, sl, best_win, sizeof(best_win), &had_w, &had_u, &sempty);
+        engram_clean_sloppy_prompt(best_win[0] ? best_win : san, hy, sizeof(hy));
         EngramModel m;
         EngramTokenizer tk;
         if (load_engram_model(weights_path, &m) == 0 && load_tokenizer(tok_path, &tk) == 0) {
@@ -5282,25 +5672,20 @@ static int cmd_enrich_cli(
             free_engram_model(&m);
         } else {
             free_cartridge(&cart);
+            free(san_heap);
             fprintf(stderr, "enrich: failed to load weights/tokenizer\n");
             return 1;
         }
     } else {
-        if (cart_query_has_unknown_explicit_id(&cart, san, dh, bh, &qf)) {
-            mode = "abstained_unknown_id_c11";
-            n_top = 0;
-            top_score = 0.0f;
-        } else {
-            CandScore lc[16];
-            int nl = cart_score_lexical_c11(&cart, hy, dh, bh, &qf, lc, 16);
-            float top_sc[3] = {-1e30f, -1e30f, -1e30f};
-            n_top = 0;
-            for (int i = 0; i < nl; ++i) {
-                cart_top3_insert_maxsim(&cart, top3, top_sc, &n_top, lc[i].idx, lc[i].score);
-            }
-            cart_filter_exact_explicit_ids(&cart, san, sl, top3, top_sc, NULL, &n_top);
-            top_score = (n_top > 0) ? top_sc[0] : 0.0f;
+        CartEgbSearchRes hres;
+        if (cart_search_long_prompt_c11(&cart, NULL, NULL, san, sl, dh, bh, &qf, 3, 0,
+                                        &hres, best_win, sizeof(best_win)) == 0) {
+            mode = hres.mode_name ? hres.mode_name : "fastpath_c11";
+            n_top = hres.n;
+            for (int i = 0; i < n_top && i < 3; ++i) top3[i] = hres.ids[i];
+            top_score = (n_top > 0) ? hres.scores[0] : 0.0f;
         }
+        engram_clean_sloppy_prompt(best_win[0] ? best_win : san, hy, sizeof(hy));
     }
 
     const char *b_ptrs[3];
@@ -5486,7 +5871,7 @@ static int cmd_enrich_cli(
             (void)engram_wi_head_load_file(wi_head_path, &wi_head);
         }
         wir = engram_write_intent_eval(
-            san, 1,
+            best_win[0] ? best_win : san, 1,
             has_qvec ? qvec_buf : NULL,
             has_qvec ? ENGRAM_WI_DIM : 0u,
             wi_head.enabled ? &wi_head : NULL
@@ -5523,6 +5908,7 @@ static int cmd_enrich_cli(
     for (int ei = 0; ei < n_extra_loaded; ++ei) free_cartridge(&extra_carts[ei]);
     if (me_stacked) free_cartridge(&me_cart_obj);
     free_cartridge(&cart);
+    free(san_heap);
     return 0;
 }
 
@@ -5543,14 +5929,25 @@ static int cmd_enrich_rbac_cli(
 ) {
     double t0 = engram_os_now_ms();
     size_t plen = strlen(prompt);
-    if (plen >= ENGRAM_MAX_MCP_LINE_BYTES) {
+    if (plen >= ENGRAM_MAX_PROMPT_BYTES) {
         printf("{\"cmd\":\"enrich\",\"mode\":\"rbac_org_repo\",\"blocked_sec\":false,\"error\":\"prompt_too_large\",\"blocks\":[]}\n");
         return 3;
     }
-    char san[ENGRAM_MAX_BLOCK_BYTES], hy[ENGRAM_MAX_BLOCK_BYTES];
+    char san_st[ENGRAM_MAX_BLOCK_BYTES], foc_st[ENGRAM_MAX_BLOCK_BYTES], hy[ENGRAM_MAX_BLOCK_BYTES];
+    char *san_heap = NULL, *foc_heap = NULL;
+    char *san = san_st, *foc = foc_st;
+    size_t san_cap = sizeof(san_st), foc_cap = sizeof(foc_st);
+    if (plen >= sizeof(san_st)) {
+        san_cap = plen + 1u; foc_cap = plen + 1u;
+        san_heap = (char *)malloc(san_cap);
+        foc_heap = (char *)malloc(foc_cap);
+        if (!san_heap || !foc_heap) { free(san_heap); free(foc_heap); return 1; }
+        san = san_heap; foc = foc_heap;
+    }
     size_t sl = 0;
-    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, sizeof(san), &sl);
+    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, san_cap, &sl);
     if (sr.blocked) {
+        free(san_heap); free(foc_heap);
         if (wi_enabled) {
             printf("{\"cmd\":\"enrich\",\"mode\":\"rbac_org_repo\",\"blocked_sec\":true,\"reason\":\"%s\","
                    "\"write_intent_score\":0.000,\"write_intent_nudge\":false,\"write_intent_tokens\":0,\"nudge\":null,\"blocks\":[]}\n",
@@ -5560,7 +5957,10 @@ static int cmd_enrich_rbac_cli(
         }
         return 0;
     }
-    engram_clean_sloppy_prompt(san, hy, sizeof(hy));
+    int had_w = 0, had_u = 0, sempty = 0;
+    (void)engram_prompt_strip_wrappers(san, sl, foc, foc_cap, &had_w, &had_u, &sempty);
+    engram_clean_sloppy_prompt(sempty ? "" : foc, hy, sizeof(hy));
+    free(san_heap); free(foc_heap);
 
     /* Fail-closed Ed25519 signature check on immutable Org cartridge when pubkey is provided! */
     int sig_verified = 0;
@@ -5638,7 +6038,7 @@ static int cmd_enrich_rbac_cli(
     EngramWriteIntentResult wir;
     memset(&wir, 0, sizeof(wir));
     if (wi_enabled && !br.blocked) {
-        wir = engram_write_intent_eval(san, 1, NULL, 0u, NULL);
+        wir = engram_write_intent_eval(hy, 1, NULL, 0u, NULL);
     }
     double ms = engram_os_now_ms() - t0;
     printf("{\"cmd\":\"enrich\",\"mode\":\"rbac_org_repo\",\"org_sig_verified\":%s,\"blocked_sec\":%s,"
@@ -5908,14 +6308,25 @@ static int cmd_enrich_federated_cli(
 ) {
     double t0 = engram_os_now_ms();
     size_t plen = strlen(prompt);
-    if (plen >= ENGRAM_MAX_MCP_LINE_BYTES) {
+    if (plen >= ENGRAM_MAX_PROMPT_BYTES) {
         printf("{\"cmd\":\"enrich\",\"mode\":\"federated_c11\",\"blocked_sec\":false,\"error\":\"prompt_too_large\",\"blocks\":[]}\n");
         return 3;
     }
-    char san[ENGRAM_MAX_BLOCK_BYTES], hy[ENGRAM_MAX_BLOCK_BYTES];
+    char san_st[ENGRAM_MAX_BLOCK_BYTES], foc_st[ENGRAM_MAX_BLOCK_BYTES], hy[ENGRAM_MAX_BLOCK_BYTES];
+    char *san_heap = NULL, *foc_heap = NULL;
+    char *san = san_st, *foc = foc_st;
+    size_t san_cap = sizeof(san_st), foc_cap = sizeof(foc_st);
+    if (plen >= sizeof(san_st)) {
+        san_cap = plen + 1u; foc_cap = plen + 1u;
+        san_heap = (char *)malloc(san_cap);
+        foc_heap = (char *)malloc(foc_cap);
+        if (!san_heap || !foc_heap) { free(san_heap); free(foc_heap); return 1; }
+        san = san_heap; foc = foc_heap;
+    }
     size_t sl = 0;
-    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, sizeof(san), &sl);
+    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, san_cap, &sl);
     if (sr.blocked) {
+        free(san_heap); free(foc_heap);
         if (wi_enabled) {
             printf("{\"cmd\":\"enrich\",\"mode\":\"federated_c11\",\"blocked_sec\":true,\"reason\":\"%s\","
                    "\"write_intent_score\":0.000,\"write_intent_nudge\":false,\"write_intent_tokens\":0,\"nudge\":null,\"blocks\":[]}\n",
@@ -5925,7 +6336,10 @@ static int cmd_enrich_federated_cli(
         }
         return 0;
     }
-    engram_clean_sloppy_prompt(san, hy, sizeof(hy));
+    int had_w = 0, had_u = 0, sempty = 0;
+    (void)engram_prompt_strip_wrappers(san, sl, foc, foc_cap, &had_w, &had_u, &sempty);
+    engram_clean_sloppy_prompt(sempty ? "" : foc, hy, sizeof(hy));
+    free(san_heap); free(foc_heap);
 
     int sig_verified = 0;
     if (org_path && org_path[0] && org_pubkey_path && org_pubkey_path[0]) {
@@ -6084,7 +6498,7 @@ static int cmd_enrich_federated_cli(
     EngramWriteIntentResult wir;
     memset(&wir, 0, sizeof(wir));
     if (wi_enabled && !br.blocked) {
-        wir = engram_write_intent_eval(san, 1, NULL, 0u, NULL);
+        wir = engram_write_intent_eval(hy, 1, NULL, 0u, NULL);
     }
     double ms = engram_os_now_ms() - t0;
     printf("{\"cmd\":\"enrich\",\"mode\":\"federated_c11\",\"carts_mounted\":%zu,\"org_sig_verified\":%s,"
@@ -6188,19 +6602,28 @@ static int cmd_enrich_adaptive_cli(
 ) {
     double t0 = engram_os_now_ms();
     size_t plen = strlen(prompt);
-    if (plen >= ENGRAM_MAX_MCP_LINE_BYTES) {
+    if (plen >= ENGRAM_MAX_PROMPT_BYTES) {
         printf("{\"cmd\":\"enrich\",\"mode\":\"adaptive_multihop_c11\",\"blocked_sec\":false,\"error\":\"prompt_too_large\",\"blocks\":[]}\n");
         return 3;
     }
-    char san[ENGRAM_MAX_BLOCK_BYTES], hy[ENGRAM_MAX_BLOCK_BYTES];
+    char san_st[ENGRAM_MAX_BLOCK_BYTES];
+    char *san_heap = NULL;
+    char *san = san_st;
+    size_t san_cap = sizeof(san_st);
+    if (plen >= sizeof(san_st)) {
+        san_cap = plen + 1u;
+        san_heap = (char *)malloc(san_cap);
+        if (!san_heap) return 1;
+        san = san_heap;
+    }
     size_t sl = 0;
-    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, sizeof(san), &sl);
+    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, san_cap, &sl);
     if (sr.blocked) {
+        free(san_heap);
         printf("{\"cmd\":\"enrich\",\"mode\":\"adaptive_multihop_c11\",\"blocked_sec\":true,\"reason\":\"%s\",\"hops_executed\":0,\"blocks\":[]}\n",
                sr.reason);
         return 0;
     }
-    engram_clean_sloppy_prompt(san, hy, sizeof(hy));
 
     /* Fail-closed Ed25519 signature check when immutable --org + --org-pubkey is supplied */
     int org_loaded = 0, org_sig_verified = 0;
@@ -6209,6 +6632,7 @@ static int cmd_enrich_adaptive_cli(
     if (org_path && org_path[0]) {
         if (org_pubkey_path && org_pubkey_path[0]) {
             if (verify_cart_ed25519_internal(org_path, org_pubkey_path, NULL) != 1) {
+                free(san_heap);
                 engram_audit_auto_log(cart_path, "rbac_sig_blocked", org_path, "invalid_ed25519_adaptive");
                 printf("{\"cmd\":\"enrich\",\"mode\":\"adaptive_multihop_c11\",\"blocked_rbac_sig\":true,\"sig_valid\":false,\"hops_executed\":0,\"blocks\":[]}\n");
                 return 2;
@@ -6216,6 +6640,7 @@ static int cmd_enrich_adaptive_cli(
             org_sig_verified = 1;
         }
         if (load_cartridge(org_path, &org_cart) != 0) {
+            free(san_heap);
             fprintf(stderr, "enrich(adaptive): failed to load org %s\n", org_path);
             return 1;
         }
@@ -6225,12 +6650,14 @@ static int cmd_enrich_adaptive_cli(
     EngramQueryFilter qf;
     if (!engram_query_filter_init(&qf, as_of_s, scope_s, 1)) {
         if (org_loaded) free_cartridge(&org_cart);
+        free(san_heap);
         fprintf(stderr, "enrich(adaptive): invalid --as-of\n");
         return 1;
     }
     EngramCart cart;
     if (load_cartridge(cart_path, &cart) != 0) {
         if (org_loaded) free_cartridge(&org_cart);
+        free(san_heap);
         fprintf(stderr, "enrich(adaptive): failed to load %s\n", cart_path);
         return 1;
     }
@@ -6248,7 +6675,6 @@ static int cmd_enrich_adaptive_cli(
     EngramSeenEntitySet seen;
     engram_cycle_init(&visited);
     engram_seen_init(&seen);
-    engram_seen_add_text(&seen, san, sl);
 
     int is_egb_model = 0;
     if (model_path && model_path[0]) {
@@ -6266,12 +6692,16 @@ static int cmd_enrich_adaptive_cli(
     int h1_used_neural = 0;
     float h1_neural_bg_mu = 0.0f;
     const char *h1_abstain_rsn = NULL;
+    char best_win[ENGRAM_MAX_BLOCK_BYTES];
+    best_win[0] = '\0';
 
     if (is_egb_model) {
         CartEgbSearchRes hres;
-        if (cart_egb_hybrid_search_c11(&cart, NULL, model_path, san, hy, dh, bh, &qf, 8, neural_always, &hres) != 0) {
+        if (cart_search_long_prompt_c11(&cart, NULL, model_path, san, sl, dh, bh, &qf, 8, neural_always,
+                                        &hres, best_win, sizeof(best_win)) != 0) {
             if (org_loaded) free_cartridge(&org_cart);
             free_cartridge(&cart);
+            free(san_heap);
             fprintf(stderr, "enrich(adaptive): failed to load EGB1/EGB2 model %s\n", model_path);
             return 1;
         }
@@ -6285,21 +6715,69 @@ static int cmd_enrich_adaptive_cli(
             h1[i].score = hres.scores[i];
             h1_sc[i] = hres.scores[i];
         }
-    } else if (cart_query_has_unknown_explicit_id(&cart, san, dh, bh, &qf)) {
-        n1 = 0;
-        h1_abstain_rsn = "abstained_unknown_explicit_id";
     } else {
-        CliFedQTok qtoks[64];
-        int nf = cli_fed_extract_qtoks(hy, strlen(hy), qtoks, 64);
-        n1 = (nf > 0) ? cli_score_cart_fast_stack(&cart, qtoks, nf, dh, bh, &qf, h1, 8) : 0;
-        for (int i = 0; i < n1; ++i) h1_sc[i] = h1[i].score;
+        /* Stage A1 unwrap first; short prompts use exact legacy stack path, long unstructured use window MaxSim */
+        char foc_st[4096];
+        char *foc_heap = NULL;
+        char *foc = foc_st;
+        size_t foc_cap = sizeof(foc_st);
+        if (sl >= sizeof(foc_st)) {
+            foc_cap = sl + 1u;
+            foc_heap = (char *)malloc(foc_cap);
+            if (!foc_heap) {
+                if (org_loaded) free_cartridge(&org_cart);
+                free_cartridge(&cart);
+                free(san_heap);
+                return 1;
+            }
+            foc = foc_heap;
+        }
+        int had_w = 0, had_u = 0, sempty = 0;
+        size_t flen = engram_prompt_strip_wrappers(san, sl, foc, foc_cap, &had_w, &had_u, &sempty);
+        if (sempty || flen == 0u) {
+            n1 = 0;
+            h1_abstain_rsn = "abstained_wrapper_only";
+        } else if (flen <= ENGRAM_FOCUS_LONG_THRESHOLD) {
+            size_t bcp = (flen < sizeof(best_win) - 1u) ? flen : (sizeof(best_win) - 1u);
+            memcpy(best_win, foc, bcp);
+            best_win[bcp] = '\0';
+            if (cart_query_has_unknown_explicit_id(&cart, best_win, dh, bh, &qf)) {
+                n1 = 0;
+                h1_abstain_rsn = "abstained_unknown_explicit_id";
+            } else {
+                char hy[ENGRAM_MAX_BLOCK_BYTES];
+                engram_clean_sloppy_prompt(best_win, hy, sizeof(hy));
+                CliFedQTok qtoks[64];
+                int nf = cli_fed_extract_qtoks(hy, strlen(hy), qtoks, 64);
+                n1 = (nf > 0) ? cli_score_cart_fast_stack(&cart, qtoks, nf, dh, bh, &qf, h1, 8) : 0;
+                for (int i = 0; i < n1; ++i) h1_sc[i] = h1[i].score;
+            }
+        } else {
+            CartEgbSearchRes hres;
+            if (cart_search_long_prompt_c11(&cart, NULL, NULL, foc, flen, dh, bh, &qf, 8, 0,
+                                            &hres, best_win, sizeof(best_win)) == 0) {
+                if (hres.abstained) h1_abstain_rsn = hres.stop_reason;
+                n1 = hres.n;
+                for (int i = 0; i < n1; ++i) {
+                    memset(&h1[i], 0, sizeof(h1[i]));
+                    h1[i].idx = hres.ids[i];
+                    h1[i].score = hres.scores[i];
+                    h1_sc[i] = hres.scores[i];
+                }
+            }
+        }
+        free(foc_heap);
     }
 
-    /* Exact structured-ID sibling filter: if the query explicitly asks for code(s) like `ABC-1234`
+    const char *focus_q = best_win[0] ? best_win : san;
+    size_t focus_ql = strlen(focus_q);
+    engram_seen_add_text(&seen, focus_q, focus_ql);
+
+    /* Exact structured-ID sibling filter: if the focused query explicitly asks for code(s) like `ABC-1234`
      * and >= 1 candidate matches all requested code(s), reject mismatched sibling codes (`ABC-1235`)! */
     if (n1 > 1) {
         EngramExplicitId q_eids[ENGRAM_MAX_EXPLICIT_IDS];
-        size_t n_qeid = engram_extract_explicit_ids(san, sl, q_eids, ENGRAM_MAX_EXPLICIT_IDS);
+        size_t n_qeid = engram_extract_explicit_ids(focus_q, focus_ql, q_eids, ENGRAM_MAX_EXPLICIT_IDS);
         if (n_qeid > 0u) {
             int keep_idx[8];
             int n_exact = 0;
@@ -6572,7 +7050,7 @@ static int cmd_enrich_adaptive_cli(
     if (n_out > 0) br = engram_sec_sanitize_bundle(out_ptrs, out_lens, (size_t)n_out);
     EngramWriteIntentResult wir;
     memset(&wir, 0, sizeof(wir));
-    if (wi_enabled && !br.blocked) wir = engram_write_intent_eval(san, 1, NULL, 0u, NULL);
+    if (wi_enabled && !br.blocked) wir = engram_write_intent_eval(focus_q, 1, NULL, 0u, NULL);
 
     double ms = engram_os_now_ms() - t0;
     printf("{\"cmd\":\"enrich\",\"mode\":\"adaptive_multihop_c11\",\"blocked_sec\":%s,"
@@ -6619,6 +7097,7 @@ static int cmd_enrich_adaptive_cli(
     puts("]}");
     if (org_loaded) free_cartridge(&org_cart);
     free_cartridge(&cart);
+    free(san_heap);
     return 0;
 }
 
@@ -8172,63 +8651,72 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
                     }
                 }
             } else if (strcmp(tname, "engram_enrich") == 0) {
-                char prompt[ENGRAM_MAX_BLOCK_BYTES];
+                char *prompt = (char *)malloc(ENGRAM_MAX_PROMPT_BYTES);
+                char *clean_p = (char *)malloc(ENGRAM_MAX_PROMPT_BYTES);
                 char as_of_s[64] = {0}, sc_tags[ENGRAM_MAX_SCOPE_BYTES];
-                prompt[0] = '\0'; sc_tags[0] = '\0';
-                int p_ovf = 0, p_nul = 0;
-                int pr_s = mcp_obj_get_str(args_obj, "prompt", prompt, sizeof(prompt), &p_ovf, &p_nul);
-                int ao_s = mcp_obj_get_str(args_obj, "as_of", as_of_s, sizeof(as_of_s), NULL, NULL);
-                (void)mcp_obj_get_str(args_obj, "scope_tags", sc_tags, sizeof(sc_tags), NULL, NULL);
-                EngramCart cart;
-                EngramQueryFilter qf;
-                if (pr_s != 1 || p_ovf || p_nul || prompt[0] == '\0' || ao_s < 0) {
-                    printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Invalid or missing prompt/as_of\"}]}}\n", id_json);
+                sc_tags[0] = '\0';
+                if (!prompt || !clean_p) {
+                    free(prompt); free(clean_p);
+                    printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"OOM\"}]}}\n", id_json);
                 } else {
-                    char clean_p[ENGRAM_MAX_BLOCK_BYTES]; size_t cpl = 0;
-                    EngramSecResult sec_p = engram_sec_sanitize_text(prompt, strlen(prompt), clean_p, sizeof(clean_p), &cpl);
-                    if (sec_p.blocked) {
-                        printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Blocked by engram_sec: %s\"}]}}\n", id_json, sec_p.reason);
-                    } else if (!cart_path || !cart_path[0] || !engram_query_filter_init(&qf, as_of_s[0] ? as_of_s : NULL, sc_tags[0] ? sc_tags : NULL, 1) || load_cartridge(cart_path, &cart) != 0) {
-                        printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Invalid as_of or cartridge unavailable\"}]}}\n", id_json);
+                    prompt[0] = '\0'; clean_p[0] = '\0';
+                    int p_ovf = 0, p_nul = 0;
+                    int pr_s = mcp_obj_get_str(args_obj, "prompt", prompt, ENGRAM_MAX_PROMPT_BYTES, &p_ovf, &p_nul);
+                    int ao_s = mcp_obj_get_str(args_obj, "as_of", as_of_s, sizeof(as_of_s), NULL, NULL);
+                    (void)mcp_obj_get_str(args_obj, "scope_tags", sc_tags, sizeof(sc_tags), NULL, NULL);
+                    EngramCart cart;
+                    EngramQueryFilter qf;
+                    if (pr_s != 1 || p_ovf || p_nul || prompt[0] == '\0' || ao_s < 0) {
+                        printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Invalid or missing prompt/as_of\"}]}}\n", id_json);
                     } else {
-                        CartEgbSearchRes hres;
-                        (void)cart_egb_hybrid_search_c11(&cart, has_model ? &mcp_bm : NULL, NULL,
-                                                         clean_p, clean_p, 0ULL, 0ULL, &qf, 3, 0, &hres);
-                        int out_top3[3] = {-1, -1, -1};
-                        int n_out = 0;
-                        for (int k = 0; k < hres.n && k < 3; ++k) out_top3[n_out++] = hres.ids[k];
-
-                        const char *snips[3];
-                        size_t slens[3];
-                        int n_snips = 0;
-                        char joined[ENGRAM_MAX_BLOCK_BYTES];
-                        size_t jw = 0;
-                        for (int k = 0; k < n_out && k < 3; ++k) {
-                            if (out_top3[k] < 0) continue;
-                            uint32_t tl = 0;
-                            const char *tp = cart_slot_text(&cart, out_top3[k], &tl);
-                            if (tp && tl > 0) {
-                                snips[n_snips] = tp;
-                                slens[n_snips] = (size_t)tl;
-                                n_snips++;
-                                if (k > 0 && jw + 2 < sizeof(joined)) joined[jw++] = '\n';
-                                size_t cp = (jw + tl < sizeof(joined) - 1) ? (size_t)tl : (sizeof(joined) - 1 - jw);
-                                if (cp > 0) { memcpy(joined + jw, tp, cp); jw += cp; }
-                            }
-                        }
-                        joined[jw] = '\0';
-                        EngramSecResult bres;
-                        memset(&bres, 0, sizeof(bres));
-                        if (n_snips > 0) bres = engram_sec_sanitize_bundle(snips, slens, (size_t)n_snips);
-                        if (bres.blocked) {
-                            printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Blocked by engram_sec bundle guard: %s\"}]}}\n", id_json, bres.reason);
+                        size_t cpl = 0;
+                        EngramSecResult sec_p = engram_sec_sanitize_text(prompt, strlen(prompt), clean_p, ENGRAM_MAX_PROMPT_BYTES, &cpl);
+                        if (sec_p.blocked) {
+                            printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Blocked by engram_sec: %s\"}]}}\n", id_json, sec_p.reason);
+                        } else if (!cart_path || !cart_path[0] || !engram_query_filter_init(&qf, as_of_s[0] ? as_of_s : NULL, sc_tags[0] ? sc_tags : NULL, 1) || load_cartridge(cart_path, &cart) != 0) {
+                            printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Invalid as_of or cartridge unavailable\"}]}}\n", id_json);
                         } else {
-                            printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":", id_json);
-                            print_json_escaped(joined, jw);
-                            puts("}]}}");
+                            CartEgbSearchRes hres;
+                            (void)cart_search_long_prompt_c11(&cart, has_model ? &mcp_bm : NULL, NULL,
+                                                              clean_p, cpl, 0ULL, 0ULL, &qf, 3, 0, &hres, NULL, 0u);
+                            int out_top3[3] = {-1, -1, -1};
+                            int n_out = 0;
+                            for (int k = 0; k < hres.n && k < 3; ++k) out_top3[n_out++] = hres.ids[k];
+
+                            const char *snips[3];
+                            size_t slens[3];
+                            int n_snips = 0;
+                            char joined[ENGRAM_MAX_BLOCK_BYTES];
+                            size_t jw = 0;
+                            for (int k = 0; k < n_out && k < 3; ++k) {
+                                if (out_top3[k] < 0) continue;
+                                uint32_t tl = 0;
+                                const char *tp = cart_slot_text(&cart, out_top3[k], &tl);
+                                if (tp && tl > 0) {
+                                    snips[n_snips] = tp;
+                                    slens[n_snips] = (size_t)tl;
+                                    n_snips++;
+                                    if (k > 0 && jw + 2 < sizeof(joined)) joined[jw++] = '\n';
+                                    size_t cp = (jw + tl < sizeof(joined) - 1) ? (size_t)tl : (sizeof(joined) - 1 - jw);
+                                    if (cp > 0) { memcpy(joined + jw, tp, cp); jw += cp; }
+                                }
+                            }
+                            joined[jw] = '\0';
+                            EngramSecResult bres;
+                            memset(&bres, 0, sizeof(bres));
+                            if (n_snips > 0) bres = engram_sec_sanitize_bundle(snips, slens, (size_t)n_snips);
+                            if (bres.blocked) {
+                                printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Blocked by engram_sec bundle guard: %s\"}]}}\n", id_json, bres.reason);
+                            } else {
+                                printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":", id_json);
+                                print_json_escaped(joined, jw);
+                                puts("}]}}");
+                            }
+                            free_cartridge(&cart);
                         }
-                        free_cartridge(&cart);
                     }
+                    free(prompt);
+                    free(clean_p);
                 }
             } else if (strcmp(tname, "engram_forget") == 0) {
                 int sid = -1;

@@ -1297,14 +1297,36 @@ static int extract_query_features_c11(const char *q_raw, QFeat *feats) {
     return cnt;
 }
 
-typedef struct { int idx; float score; float cal_s1; float cov; int has_cid_hit; int hit_cnt; } CandScore;
+typedef struct {
+    int      idx;
+    float    score;
+    float    cal_s1;
+    float    cov;
+    int      has_cid_hit;
+    int      hit_cnt;
+    int      exact_hit_cnt;
+    uint16_t max_exact_len;
+} CandScore;
 
-static int cart_score_lexical_c11(
+static float cart_term_idf_cb(const void *ctx, const char *tok, size_t len, int *is_cid_out) {
+    const EngramCart *c = (const EngramCart *)ctx;
+    if (!c || !c->hdr || !tok || len < 2u) return 0.0f;
+    if (is_cid_out) *is_cid_out = is_cid_token_c11(tok, len);
+    const CartTerm *tm = cart_find_term(c, tok, len);
+    if (!tm || tm->is_concept) return 0.0f;
+    if (c->hdr->n_slots >= 16u && tm->post_cnt * 100u > c->hdr->n_slots * 35u) return 0.0f;
+    int cid = is_cid_out ? *is_cid_out : 0;
+    float mult = engram_adaptive_df_sharp_mult(tm->post_cnt, c->hdr->n_slots, tm->idf, c->hdr->oov_idf, cid);
+    return tm->idf * mult;
+}
+
+static int cart_score_lexical_ex_c11(
     const EngramCart *c,
     const char *query,
     uint64_t dir_hash,
     uint64_t branch_hash,
     const EngramQueryFilter *qfilter,
+    const EngramPromptTfMap *prompt_tf,
     CandScore *out_cands,
     int top_k
 ) {
@@ -1348,15 +1370,16 @@ static int cart_score_lexical_c11(
 
     float q_norm2 = 0.0f, tot_q_idf = 0.0f, content_q_idf = 0.0f;
     float st_lex[2048], st_conc[2048], st_dotoov[2048], st_hitidf[2048];
-    uint8_t st_seen[2048], st_cid[2048], st_hcnt[2048];
+    uint8_t st_seen[2048], st_cid[2048], st_hcnt[2048], st_ehcnt[2048], st_melen[2048];
     int st_touched[2048];
     int use_stack = (M <= 2048);
     float *s_lex, *s_conc, *dot_oov, *hit_idf;
-    uint8_t *seen_touch, *slot_cid, *slot_hcnt;
+    uint8_t *seen_touch, *slot_cid, *slot_hcnt, *slot_ehcnt, *slot_melen;
     int *touched;
     if (use_stack) {
         s_lex = st_lex; s_conc = st_conc; dot_oov = st_dotoov; hit_idf = st_hitidf;
-        seen_touch = st_seen; slot_cid = st_cid; slot_hcnt = st_hcnt; touched = st_touched;
+        seen_touch = st_seen; slot_cid = st_cid; slot_hcnt = st_hcnt;
+        slot_ehcnt = st_ehcnt; slot_melen = st_melen; touched = st_touched;
         memset(seen_touch, 0, (size_t)M);
     } else {
         s_lex = (float *)calloc((size_t)M, sizeof(float));
@@ -1366,9 +1389,13 @@ static int cart_score_lexical_c11(
         seen_touch = (uint8_t *)calloc((size_t)M, sizeof(uint8_t));
         slot_cid = (uint8_t *)calloc((size_t)M, sizeof(uint8_t));
         slot_hcnt = (uint8_t *)calloc((size_t)M, sizeof(uint8_t));
+        slot_ehcnt = (uint8_t *)calloc((size_t)M, sizeof(uint8_t));
+        slot_melen = (uint8_t *)calloc((size_t)M, sizeof(uint8_t));
         touched = (int *)malloc((size_t)M * sizeof(int));
-        if (!s_lex || !s_conc || !dot_oov || !hit_idf || !seen_touch || !slot_cid || !slot_hcnt || !touched) {
-            free(s_lex); free(s_conc); free(dot_oov); free(hit_idf); free(seen_touch); free(slot_cid); free(slot_hcnt); free(touched);
+        if (!s_lex || !s_conc || !dot_oov || !hit_idf || !seen_touch || !slot_cid ||
+            !slot_hcnt || !slot_ehcnt || !slot_melen || !touched) {
+            free(s_lex); free(s_conc); free(dot_oov); free(hit_idf); free(seen_touch);
+            free(slot_cid); free(slot_hcnt); free(slot_ehcnt); free(slot_melen); free(touched);
             return 0;
         }
     }
@@ -1384,9 +1411,16 @@ static int cart_score_lexical_c11(
         }
         int found_lex = 0;
         float lex_idf = c->hdr->oov_idf;
-        int is_cid = (i < orig_nf) && is_cid_token_c11(qf[i].tok, qf[i].len);
+        int is_exact_feat = (i < orig_nf);
+        float ptf_w = (prompt_tf && prompt_tf->active)
+                    ? engram_prompt_tf_feat_weight(prompt_tf, qf[i].tok, qf[i].len)
+                    : 1.0f;
+        int is_cid = is_exact_feat && is_cid_token_c11(qf[i].tok, qf[i].len);
+        if (prompt_tf && prompt_tf->active && ptf_w < 0.60f) is_cid = 0;
         int q_is_stop = is_stopword_c11(qf[i].tok, qf[i].len);
         float qw_cap = is_cid ? (qf[i].w < 2.5f ? 2.5f : qf[i].w) : (qf[i].w < 2.0f ? qf[i].w : 2.0f);
+        if (prompt_tf && prompt_tf->active) qw_cap *= ptf_w;
+
         for (uint32_t idx_t = lo; idx_t < c->hdr->n_vocab && c->terms[idx_t].hash == h; ++idx_t) {
             const CartTerm *tm = &c->terms[idx_t];
             if ((size_t)tm->str_len != qf[i].len || memcmp(c->strings + tm->str_off, qf[i].tok, qf[i].len) != 0) continue;
@@ -1404,7 +1438,8 @@ static int cart_score_lexical_c11(
                     }
                     seen_touch[si] = 1u;
                     if (use_stack) {
-                        s_lex[si] = 0.0f; s_conc[si] = 0.0f; dot_oov[si] = 0.0f; hit_idf[si] = 0.0f; slot_cid[si] = 0u; slot_hcnt[si] = 0u;
+                        s_lex[si] = 0.0f; s_conc[si] = 0.0f; dot_oov[si] = 0.0f; hit_idf[si] = 0.0f;
+                        slot_cid[si] = 0u; slot_hcnt[si] = 0u; slot_ehcnt[si] = 0u; slot_melen[si] = 0u;
                     }
                     touched[n_touched++] = si;
                 } else if (seen_touch[si] == 2u) {
@@ -1419,8 +1454,15 @@ static int cart_score_lexical_c11(
                     if (is_cid) slot_cid[si] = 1u;
                     if (qf[i].is_single || is_cid) {
                         dot_oov[si] += (qw_cap * tm->idf) * (po->tf * tm->idf);
-                        hit_idf[si] += tm->idf;
+                        /* Typo-synthesized features & prompt-repeating boilerplate never fake 100% coverage! */
+                        float idf_cov_scale = is_exact_feat ? ptf_w : 0.45f;
+                        hit_idf[si] += tm->idf * idf_cov_scale;
                         if (!q_is_stop && slot_hcnt[si] < 255u) slot_hcnt[si]++;
+                        if (is_exact_feat && !q_is_stop && (is_cid || ptf_w >= 0.60f)) {
+                            if (slot_ehcnt[si] < 255u) slot_ehcnt[si]++;
+                            uint8_t tl8 = (qf[i].len > 255u) ? 255u : (uint8_t)qf[i].len;
+                            if (tl8 > slot_melen[si]) slot_melen[si] = tl8;
+                        }
                     }
                 }
             }
@@ -1448,12 +1490,19 @@ static int cart_score_lexical_c11(
         const char *sym = cart_slot_sym(c, si, &syl);
         if (syl >= 4u) {
             for (int fi = 0; fi < orig_nf; ++fi) {
-                if (is_cid_token_c11(qf[fi].tok, qf[fi].len) && (size_t)syl == qf[fi].len) {
+                if (is_cid_token_c11(qf[fi].tok, qf[fi].len) && (size_t)syl == qf[fi].len &&
+                    (!prompt_tf || !prompt_tf->active ||
+                     engram_prompt_tf_feat_weight(prompt_tf, qf[fi].tok, qf[fi].len) >= 0.60f)) {
                     int eq = 1;
                     for (size_t k = 0; k < (size_t)syl; ++k) {
                         if (tolower((unsigned char)sym[k]) != (unsigned char)qf[fi].tok[k]) { eq = 0; break; }
                     }
-                    if (eq) { s_lex[si] += 4.0f; slot_cid[si] = 1u; break; }
+                    if (eq) {
+                        s_lex[si] += 4.0f;
+                        slot_cid[si] = 1u;
+                        if (slot_ehcnt[si] == 0u) slot_ehcnt[si] = 1u;
+                        break;
+                    }
                 }
             }
         }
@@ -1466,7 +1515,9 @@ static int cart_score_lexical_c11(
             if (cov_v > 1.0f) cov_v = 1.0f;
             float cal_s1 = s_lex[si] * cos_oov * (0.20f + hit_idf[si] / tot_q_idf);
             CandScore cs;
-            cs.idx = si; cs.score = st; cs.cal_s1 = cal_s1; cs.cov = cov_v; cs.has_cid_hit = (int)slot_cid[si]; cs.hit_cnt = (int)slot_hcnt[si];
+            cs.idx = si; cs.score = st; cs.cal_s1 = cal_s1; cs.cov = cov_v;
+            cs.has_cid_hit = (int)slot_cid[si]; cs.hit_cnt = (int)slot_hcnt[si];
+            cs.exact_hit_cnt = (int)slot_ehcnt[si]; cs.max_exact_len = (uint16_t)slot_melen[si];
             int pos = (ret < top_k) ? ret++ : (top_k - 1);
             out_cands[pos] = cs;
             while (pos > 0 && (out_cands[pos].score > out_cands[pos - 1].score ||
@@ -1479,9 +1530,22 @@ static int cart_score_lexical_c11(
         }
     }
     if (!use_stack) {
-        free(touched); free(slot_hcnt); free(slot_cid); free(seen_touch); free(s_lex); free(s_conc); free(dot_oov); free(hit_idf);
+        free(touched); free(slot_melen); free(slot_ehcnt); free(slot_hcnt); free(slot_cid);
+        free(seen_touch); free(s_lex); free(s_conc); free(dot_oov); free(hit_idf);
     }
     return ret;
+}
+
+static int cart_score_lexical_c11(
+    const EngramCart *c,
+    const char *query,
+    uint64_t dir_hash,
+    uint64_t branch_hash,
+    const EngramQueryFilter *qfilter,
+    CandScore *out_cands,
+    int top_k
+) {
+    return cart_score_lexical_ex_c11(c, query, dir_hash, branch_hash, qfilter, NULL, out_cands, top_k);
 }
 
 typedef struct {

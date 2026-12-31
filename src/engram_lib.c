@@ -324,8 +324,17 @@ typedef struct {
 typedef struct {
     uint32_t slot_idx;
     uint8_t  state; /* 0=empty, 1=eligible, 2=ineligible */
+    uint8_t  hit_cnt;
+    uint8_t  has_cid;
+    uint8_t  max_elen;
     float    score;
 } FastAccSlot;
+
+typedef struct {
+    int      hit_cnt;
+    int      has_cid;
+    uint16_t max_elen;
+} LibTopMeta;
 
 static inline int lib_str_eq_ci(const char *a, size_t alen, const char *b, size_t blen) {
     if (alen != blen) return 0;
@@ -337,14 +346,15 @@ static inline int lib_str_eq_ci(const char *a, size_t alen, const char *b, size_
 
 /*
  * Stack-allocated ZERO-MALLOC, ZERO-GLOBAL-STATE fast BM25+Norm+Exact-CID scorer.
- * Accepts pre-extracted query tokens so multi-cartridge federation tokenizes ONCE across 8 cartridges!
+ * Accepts pre-extracted query tokens & optional prompt-TF boilerplate attenuation.
  */
-static int lib_score_pretok_stack(
+static int lib_score_pretok_stack_ex(
     const EngramHandle *h,
     const LibQTok *qtoks, int nf,
     uint64_t dir_h, uint64_t br_h,
     const EngramQueryFilter *qf,
-    int32_t *out_slots, float *out_scores, int top_k
+    const EngramPromptTfMap *prompt_tf,
+    int32_t *out_slots, float *out_scores, LibTopMeta *out_meta, int top_k
 ) {
     if (!h || !h->hdr || h->hdr->n_slots == 0 || h->hdr->n_vocab == 0 || nf <= 0 || top_k <= 0) return 0;
 
@@ -368,9 +378,14 @@ static int lib_score_pretok_stack(
             if (tm->str_len == qtoks[i].len && tm->str_off + tm->str_len <= h->strings_bytes &&
                 memcmp(h->strings + tm->str_off, qtoks[i].tok, qtoks[i].len) == 0) {
                 matched[nm].tm = tm;
-                matched[nm].is_cid = qtoks[i].is_cid;
-                /* Exact compound identifiers are NEVER clamped down to 1.0/2.0 fuzzy/generic weights! */
-                matched[nm].qw = qtoks[i].is_cid ? qtoks[i].w : ((qtoks[i].w < 2.0f) ? qtoks[i].w : 2.0f);
+                float ptf_w = (prompt_tf && prompt_tf->active)
+                            ? engram_prompt_tf_feat_weight(prompt_tf, qtoks[i].tok, (size_t)qtoks[i].len)
+                            : 1.0f;
+                uint8_t is_cid_eff = qtoks[i].is_cid;
+                if (prompt_tf && prompt_tf->active && ptf_w < 0.60f) is_cid_eff = 0u;
+                matched[nm].is_cid = is_cid_eff;
+                float qw_base = is_cid_eff ? qtoks[i].w : ((qtoks[i].w < 2.0f) ? qtoks[i].w : 2.0f);
+                matched[nm].qw = qw_base * ptf_w;
                 nm++;
                 break;
             }
@@ -390,7 +405,7 @@ static int lib_score_pretok_stack(
         matched[b] = tmp;
     }
 
-    /* Stack-allocated 64-entry L1-resident accumulator hash table (768 B -> ZERO malloc, ~25 ns clear!) */
+    /* Stack-allocated 64-entry L1-resident accumulator hash table (ZERO malloc!) */
     FastAccSlot acc[64];
     memset(acc, 0, sizeof(acc));
     uint16_t used[48];
@@ -405,6 +420,8 @@ static int lib_score_pretok_stack(
         int update_only = (have_selective_hits && tm->post_cnt > 48u);
         uint32_t scan_lim = tm->post_cnt;
         if (!update_only && scan_lim > 64u && have_selective_hits) scan_lim = 64u;
+        int count_hit = (!tm->is_concept && (matched[m].is_cid || matched[m].qw >= 0.60f));
+        uint8_t tl8 = (tm->str_len > 255u) ? 255u : (uint8_t)tm->str_len;
 
         if (update_only) {
             const LibCartPosting *pl = h->posts + tm->post_off;
@@ -423,6 +440,11 @@ static int lib_score_pretok_stack(
                     float df_mult = engram_adaptive_df_sharp_mult(tm->post_cnt, h->hdr->n_slots, tm->idf, h->hdr->oov_idf, (int)matched[m].is_cid);
                     float contrib = tm->idf * df_mult * (pl[lo].tf * 2.2f) / (pl[lo].tf + denom) * matched[m].qw;
                     e->score += tm->is_concept ? (0.85f * contrib) : contrib;
+                    if (matched[m].is_cid) e->has_cid = 1u;
+                    if (count_hit) {
+                        if (e->hit_cnt < 255u) e->hit_cnt++;
+                        if (tl8 > e->max_elen) e->max_elen = tl8;
+                    }
                 }
             }
             continue;
@@ -439,6 +461,7 @@ static int lib_score_pretok_stack(
                     if (n_used >= 48) break;
                     e->slot_idx = si;
                     e->state = lib_slot_eligible(h, si, dir_h, br_h, qf) ? 1u : 2u;
+                    e->hit_cnt = 0u; e->has_cid = 0u; e->max_elen = 0u;
                     e->score = 0.0f;
                     used[n_used++] = (uint16_t)hidx;
                     slot_e = e;
@@ -452,6 +475,11 @@ static int lib_score_pretok_stack(
             float df_mult = engram_adaptive_df_sharp_mult(tm->post_cnt, h->hdr->n_slots, tm->idf, h->hdr->oov_idf, (int)matched[m].is_cid);
             float contrib = tm->idf * df_mult * (po->tf * 2.2f) / (po->tf + denom) * matched[m].qw;
             slot_e->score += tm->is_concept ? (0.85f * contrib) : contrib;
+            if (matched[m].is_cid) slot_e->has_cid = 1u;
+            if (count_hit) {
+                if (slot_e->hit_cnt < 255u) slot_e->hit_cnt++;
+                if (tl8 > slot_e->max_elen) slot_e->max_elen = tl8;
+            }
         }
         if (tm->post_cnt <= 48u && n_used > 0) have_selective_hits = 1;
     }
@@ -464,8 +492,12 @@ static int lib_score_pretok_stack(
         const char *sym = lib_slot_sym(h, e->slot_idx, &syl);
         if (syl >= 4u) {
             for (int i = 0; i < nf; ++i) {
-                if (qtoks[i].is_cid && lib_str_eq_ci(sym, (size_t)syl, qtoks[i].tok, (size_t)qtoks[i].len)) {
+                if (qtoks[i].is_cid && lib_str_eq_ci(sym, (size_t)syl, qtoks[i].tok, (size_t)qtoks[i].len) &&
+                    (!prompt_tf || !prompt_tf->active ||
+                     engram_prompt_tf_feat_weight(prompt_tf, qtoks[i].tok, (size_t)qtoks[i].len) >= 0.60f)) {
                     e->score += 4.0f;
+                    e->has_cid = 1u;
+                    if (e->hit_cnt == 0u) e->hit_cnt = 1u;
                     break;
                 }
             }
@@ -491,11 +523,27 @@ static int lib_score_pretok_stack(
             }
         }
         if (best_u < 0) break;
-        out_slots[n_ret] = (int32_t)best_si;
-        out_scores[n_ret] = best_s;
+        const FastAccSlot *be = &acc[used[best_u]];
+        out_slots[n_ret] = (int32_t)be->slot_idx;
+        out_scores[n_ret] = be->score;
+        if (out_meta) {
+            out_meta[n_ret].hit_cnt = (int)be->hit_cnt;
+            out_meta[n_ret].has_cid = (int)be->has_cid;
+            out_meta[n_ret].max_elen = (uint16_t)be->max_elen;
+        }
         n_ret++;
     }
     return n_ret;
+}
+
+static int lib_score_pretok_stack(
+    const EngramHandle *h,
+    const LibQTok *qtoks, int nf,
+    uint64_t dir_h, uint64_t br_h,
+    const EngramQueryFilter *qf,
+    int32_t *out_slots, float *out_scores, int top_k
+) {
+    return lib_score_pretok_stack_ex(h, qtoks, nf, dir_h, br_h, qf, NULL, out_slots, out_scores, NULL, top_k);
 }
 
 static int lib_score_fast_stack(
@@ -508,7 +556,21 @@ static int lib_score_fast_stack(
     LibQTok qtoks[64];
     int nf = lib_extract_qtoks(q, qlen, qtoks, 64);
     if (nf == 0) return 0;
-    return lib_score_pretok_stack(h, qtoks, nf, dir_h, br_h, qf, out_slots, out_scores, top_k);
+    return lib_score_pretok_stack_ex(h, qtoks, nf, dir_h, br_h, qf, NULL, out_slots, out_scores, NULL, top_k);
+}
+
+static int lib_score_fast_stack_ex(
+    const EngramHandle *h,
+    const char *q, size_t qlen,
+    uint64_t dir_h, uint64_t br_h,
+    const EngramQueryFilter *qf,
+    const EngramPromptTfMap *prompt_tf,
+    int32_t *out_slots, float *out_scores, LibTopMeta *out_meta, int top_k
+) {
+    LibQTok qtoks[64];
+    int nf = lib_extract_qtoks(q, qlen, qtoks, 64);
+    if (nf == 0) return 0;
+    return lib_score_pretok_stack_ex(h, qtoks, nf, dir_h, br_h, qf, prompt_tf, out_slots, out_scores, out_meta, top_k);
 }
 
 /* =========================================================================
@@ -600,6 +662,101 @@ ENGRAM_API int engram_verify_file(const char *cart_path, const char *pubkey_path
     return ok ? 1 : 0;
 }
 
+static const LibCartTerm *lib_find_term(const EngramHandle *h, const char *s, size_t len);
+
+static float lib_term_idf_cb(const void *ctx, const char *tok, size_t len, int *is_cid_out) {
+    const EngramHandle *h = (const EngramHandle *)ctx;
+    if (!h || !h->hdr || !tok || len < 2u) return 0.0f;
+    int cid = lib_is_cid_token(tok, len);
+    if (is_cid_out) *is_cid_out = cid;
+    const LibCartTerm *tm = lib_find_term(h, tok, len);
+    if (!tm || tm->is_concept) return 0.0f;
+    if (h->hdr->n_slots >= 16u && tm->post_cnt * 100u > h->hdr->n_slots * 35u) return 0.0f;
+    float mult = engram_adaptive_df_sharp_mult(tm->post_cnt, h->hdr->n_slots, tm->idf, h->hdr->oov_idf, cid);
+    return tm->idf * mult;
+}
+
+/* Sanitize + unwrap + extract <= 8 focused windows for arbitrary prompts up to 32 KiB.
+ * Zero heap allocations on short prompts (< 4095 bytes)! Returns: 1=ok, 0=blocked_sec, -3=too_large, -1=oom. */
+static int lib_prepare_focus_plan(
+    const EngramHandle *h,
+    const char *prompt, size_t plen,
+    EngramPromptTfMap *ptf_out,
+    EngramFocusPlan *plan_out
+) {
+    memset(ptf_out, 0, sizeof(*ptf_out));
+    memset(plan_out, 0, sizeof(*plan_out));
+    if (plen >= ENGRAM_MAX_PROMPT_BYTES) return -3;
+
+    char san_st[4096], foc_st[4096];
+    char *san_heap = NULL, *foc_heap = NULL;
+    char *san = san_st, *foc = foc_st;
+    size_t cap = sizeof(san_st);
+    if (plen >= sizeof(san_st)) {
+        cap = plen + 1u;
+        san_heap = (char *)malloc(cap);
+        foc_heap = (char *)malloc(cap);
+        if (!san_heap || !foc_heap) { free(san_heap); free(foc_heap); return -1; }
+        san = san_heap; foc = foc_heap;
+    }
+    size_t slen = 0u;
+    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, cap, &slen);
+    if (sr.blocked) {
+        free(san_heap); free(foc_heap);
+        return 0;
+    }
+    int had_w = 0, had_u = 0, sempty = 0;
+    size_t flen = engram_prompt_strip_wrappers(san, slen, foc, cap, &had_w, &had_u, &sempty);
+    if (!sempty && flen > ENGRAM_FOCUS_LONG_THRESHOLD) {
+        engram_prompt_tf_build(foc, flen, ptf_out);
+    }
+    engram_prompt_extract_windows(foc, flen, had_w, had_u, sempty, ptf_out,
+                                  h ? lib_term_idf_cb : NULL, h, plan_out);
+    free(san_heap); free(foc_heap);
+    return 1;
+}
+
+/* Score all windows in `plan` lexically on `h`, returning the winning window index (`-1` if none). */
+static int lib_pick_best_lex_window(
+    const EngramHandle *h,
+    const EngramFocusPlan *plan,
+    const EngramPromptTfMap *ptf,
+    uint64_t dh, uint64_t bh,
+    const EngramQueryFilter *qf,
+    int32_t *out_ids, float *out_sc, int top_k, int *out_n
+) {
+    *out_n = 0;
+    if (!plan || plan->n_wins == 0u) return -1;
+    if (!plan->is_long_unstructured) {
+        const EngramFocusWin *fw = &plan->wins[0];
+        *out_n = lib_score_fast_stack_ex(h, fw->text, fw->len, dh, bh, qf, NULL, out_ids, out_sc, NULL, top_k);
+        return 0;
+    }
+    int best_wi = -1;
+    float best_ev = -1e30f;
+    int32_t tmp_ids[8];
+    float   tmp_sc[8];
+    LibTopMeta tmp_m[8];
+    int lim = (top_k > 8) ? 8 : top_k;
+    for (uint32_t wi = 0u; wi < plan->n_wins; ++wi) {
+        const EngramFocusWin *fw = &plan->wins[wi];
+        int nr = lib_score_fast_stack_ex(h, fw->text, fw->len, dh, bh, qf, ptf, tmp_ids, tmp_sc, tmp_m, lim);
+        if (nr <= 0) continue;
+        int is_q = (fw->kind == ENGRAM_WIN_KIND_QUESTION) ? 1 : 0;
+        int ok = (tmp_sc[0] >= h->noise.noise_floor &&
+                  (tmp_m[0].has_cid || tmp_m[0].hit_cnt >= 2 || (is_q && tmp_m[0].hit_cnt >= 1)));
+        if (!ok) continue;
+        float ev = tmp_sc[0] + (is_q ? 1.5f : 0.0f) + (tmp_m[0].has_cid ? 4.0f : 0.0f);
+        if (ev > best_ev) {
+            best_ev = ev;
+            best_wi = (int)wi;
+            *out_n = nr;
+            for (int k = 0; k < nr; ++k) { out_ids[k] = tmp_ids[k]; out_sc[k] = tmp_sc[k]; }
+        }
+    }
+    return best_wi;
+}
+
 ENGRAM_API int engram_enrich_ex(
     const EngramHandle *repo_handle,
     const EngramHandle *org_handle,
@@ -621,15 +778,12 @@ ENGRAM_API int engram_enrich_ex(
         return -2;
     }
     size_t plen = strlen(prompt);
-    if (plen >= 4095u) {
-        out_result->wall_us = lib_now_us() - t0;
-        return -3;
-    }
-
-    char san[4096];
-    size_t slen = 0;
-    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, sizeof(san), &slen);
-    if (sr.blocked) {
+    EngramPromptTfMap ptf;
+    EngramFocusPlan plan;
+    int prc = lib_prepare_focus_plan(repo_handle, prompt, plen, &ptf, &plan);
+    if (prc == -3) { out_result->wall_us = lib_now_us() - t0; return -3; }
+    if (prc < 0) { out_result->wall_us = lib_now_us() - t0; return -1; }
+    if (prc == 0) {
         out_result->blocked_sec = 1;
         out_result->wall_us = lib_now_us() - t0;
         return 0;
@@ -652,56 +806,64 @@ ENGRAM_API int engram_enrich_ex(
     uint64_t bh = (branch && branch[0] && strcmp(branch, "-") != 0) ? lib_fnv1a(branch, strlen(branch)) : 0ULL;
 
     int32_t cnt = 0;
-    if (org_handle) {
-        int32_t org_ids[4], repo_ids[6];
-        float org_sc[4], repo_sc[6];
-        int no = lib_score_fast_stack(org_handle, san, slen, dh, bh, &qf, org_ids, org_sc, 2);
-        int nr = lib_score_fast_stack(repo_handle, san, slen, dh, bh, &qf, repo_ids, repo_sc, 6);
+    int best_wi = 0;
+    if (plan.n_wins > 0u) {
+        if (org_handle) {
+            int32_t org_ids[4], repo_ids[6];
+            float org_sc[4], repo_sc[6];
+            int nr = 0;
+            int wi = lib_pick_best_lex_window(repo_handle, &plan, &ptf, dh, bh, &qf, repo_ids, repo_sc, 6, &nr);
+            best_wi = (wi >= 0) ? wi : 0;
+            const EngramFocusWin *fw = &plan.wins[best_wi];
+            int no = lib_score_fast_stack_ex(org_handle, fw->text, fw->len, dh, bh, &qf, plan.is_long_unstructured ? &ptf : NULL, org_ids, org_sc, NULL, 2);
 
-        for (int i = 0; i < no && cnt < 3; ++i) {
-            uint32_t tl = 0;
-            out_result->slot_ids[cnt] = org_ids[i];
-            out_result->scores[cnt] = org_sc[i];
-            out_result->tiers[cnt] = 1u;
-            out_result->blocks[cnt] = lib_slot_text(org_handle, (uint32_t)org_ids[i], &tl);
-            out_result->block_lens[cnt] = tl;
-            cnt++;
-        }
-        for (int r = 0; r < nr && cnt < 3; ++r) {
-            uint32_t rtl = 0, rsl = 0;
-            const char *rtxt = lib_slot_text(repo_handle, (uint32_t)repo_ids[r], &rtl);
-            const char *rsym = lib_slot_sym(repo_handle, (uint32_t)repo_ids[r], &rsl);
-            int conflict = 0;
-            for (uint32_t oi = 0; oi < org_handle->hdr->n_slots; ++oi) {
-                if (!lib_slot_eligible(org_handle, oi, dh, bh, &qf)) continue;
-                uint32_t otl = 0, osl = 0;
-                const char *otxt = lib_slot_text(org_handle, oi, &otl);
-                const char *osym = lib_slot_sym(org_handle, oi, &osl);
-                if (engram_rbac_repo_conflicts_org(osym, otxt, (size_t)otl, rsym, rtxt, (size_t)rtl)) {
-                    conflict = 1;
-                    break;
-                }
+            for (int i = 0; i < no && cnt < 3; ++i) {
+                uint32_t tl = 0;
+                out_result->slot_ids[cnt] = org_ids[i];
+                out_result->scores[cnt] = org_sc[i];
+                out_result->tiers[cnt] = 1u;
+                out_result->blocks[cnt] = lib_slot_text(org_handle, (uint32_t)org_ids[i], &tl);
+                out_result->block_lens[cnt] = tl;
+                cnt++;
             }
-            if (conflict) { out_result->rbac_blocked_overrides++; continue; }
-            out_result->slot_ids[cnt] = repo_ids[r];
-            out_result->scores[cnt] = repo_sc[r];
-            out_result->tiers[cnt] = 0u;
-            out_result->blocks[cnt] = rtxt;
-            out_result->block_lens[cnt] = rtl;
-            cnt++;
-        }
-    } else {
-        int32_t ids[3];
-        float scs[3];
-        int nr = lib_score_fast_stack(repo_handle, san, slen, dh, bh, &qf, ids, scs, 3);
-        for (int i = 0; i < nr && cnt < 3; ++i) {
-            uint32_t tl = 0;
-            out_result->slot_ids[cnt] = ids[i];
-            out_result->scores[cnt] = scs[i];
-            out_result->tiers[cnt] = 0u;
-            out_result->blocks[cnt] = lib_slot_text(repo_handle, (uint32_t)ids[i], &tl);
-            out_result->block_lens[cnt] = tl;
-            cnt++;
+            for (int r = 0; r < nr && cnt < 3; ++r) {
+                uint32_t rtl = 0, rsl = 0;
+                const char *rtxt = lib_slot_text(repo_handle, (uint32_t)repo_ids[r], &rtl);
+                const char *rsym = lib_slot_sym(repo_handle, (uint32_t)repo_ids[r], &rsl);
+                int conflict = 0;
+                for (uint32_t oi = 0; oi < org_handle->hdr->n_slots; ++oi) {
+                    if (!lib_slot_eligible(org_handle, oi, dh, bh, &qf)) continue;
+                    uint32_t otl = 0, osl = 0;
+                    const char *otxt = lib_slot_text(org_handle, oi, &otl);
+                    const char *osym = lib_slot_sym(org_handle, oi, &osl);
+                    if (engram_rbac_repo_conflicts_org(osym, otxt, (size_t)otl, rsym, rtxt, (size_t)rtl)) {
+                        conflict = 1;
+                        break;
+                    }
+                }
+                if (conflict) { out_result->rbac_blocked_overrides++; continue; }
+                out_result->slot_ids[cnt] = repo_ids[r];
+                out_result->scores[cnt] = repo_sc[r];
+                out_result->tiers[cnt] = 0u;
+                out_result->blocks[cnt] = rtxt;
+                out_result->block_lens[cnt] = rtl;
+                cnt++;
+            }
+        } else {
+            int32_t ids[3];
+            float scs[3];
+            int nr = 0;
+            int wi = lib_pick_best_lex_window(repo_handle, &plan, &ptf, dh, bh, &qf, ids, scs, 3, &nr);
+            best_wi = (wi >= 0) ? wi : 0;
+            for (int i = 0; i < nr && cnt < 3; ++i) {
+                uint32_t tl = 0;
+                out_result->slot_ids[cnt] = ids[i];
+                out_result->scores[cnt] = scs[i];
+                out_result->tiers[cnt] = 0u;
+                out_result->blocks[cnt] = lib_slot_text(repo_handle, (uint32_t)ids[i], &tl);
+                out_result->block_lens[cnt] = tl;
+                cnt++;
+            }
         }
     }
 
@@ -716,8 +878,8 @@ ENGRAM_API int engram_enrich_ex(
             for (int i = 0; i < 3; ++i) { out_result->blocks[i] = NULL; out_result->block_lens[i] = 0; out_result->slot_ids[i] = -1; }
         }
     }
-    if (!out_result->blocked_sec) {
-        EngramWriteIntentResult wir = engram_write_intent_eval(san, 1, NULL, 0u, NULL);
+    if (!out_result->blocked_sec && plan.n_wins > 0u) {
+        EngramWriteIntentResult wir = engram_write_intent_eval(plan.wins[best_wi].text, 1, NULL, 0u, NULL);
         out_result->write_intent_score = wir.score;
         out_result->write_intent_nudge = wir.nudge;
         out_result->write_intent_nudge_text = wir.nudge_text;
@@ -753,15 +915,13 @@ ENGRAM_API int engram_enrich_federated(
         return -2;
     }
     size_t plen = strlen(prompt);
-    if (plen >= 4095u) {
-        out_result->wall_us = lib_now_us() - t0;
-        return -3;
-    }
-
-    char san[4096];
-    size_t slen = 0;
-    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, sizeof(san), &slen);
-    if (sr.blocked) {
+    EngramPromptTfMap ptf;
+    EngramFocusPlan plan;
+    const EngramHandle *ref_h = (n_carts > 0u && cart_handles && cart_handles[0]) ? cart_handles[0] : org_handle;
+    int prc = lib_prepare_focus_plan(ref_h, prompt, plen, &ptf, &plan);
+    if (prc == -3) { out_result->wall_us = lib_now_us() - t0; return -3; }
+    if (prc < 0) { out_result->wall_us = lib_now_us() - t0; return -1; }
+    if (prc == 0) {
         out_result->blocked_sec = 1;
         out_result->wall_us = lib_now_us() - t0;
         return 0;
@@ -783,9 +943,20 @@ ENGRAM_API int engram_enrich_federated(
     uint64_t dh = (dir_scope && dir_scope[0] && strcmp(dir_scope, "-") != 0) ? lib_fnv1a(dir_scope, strlen(dir_scope)) : 0ULL;
     uint64_t bh = (branch && branch[0] && strcmp(branch, "-") != 0) ? lib_fnv1a(branch, strlen(branch)) : 0ULL;
 
+    if (plan.n_wins == 0u) {
+        out_result->wall_us = lib_now_us() - t0;
+        return 0;
+    }
+    /* Pick highest-salience focused window across long prompts (zero overhead on short prompts!) */
+    uint32_t fed_wi = 0u;
+    for (uint32_t wi = 1u; wi < plan.n_wins; ++wi) {
+        if (plan.wins[wi].salience > plan.wins[fed_wi].salience) fed_wi = wi;
+    }
+    const EngramFocusWin *fw_fed = &plan.wins[fed_wi];
+
     /* Pre-extract lexical + Bio/Legal/Finance/Math canonical tokens ONCE for all <= 8 cartridges! */
     LibQTok qtoks[64];
-    int nf = lib_extract_qtoks(san, slen, qtoks, 64);
+    int nf = lib_extract_qtoks(fw_fed->text, fw_fed->len, qtoks, 64);
     if (nf == 0) {
         out_result->wall_us = lib_now_us() - t0;
         return 0;
@@ -917,7 +1088,7 @@ ENGRAM_API int engram_enrich_federated(
         }
     }
     if (!out_result->blocked_sec) {
-        EngramWriteIntentResult wir = engram_write_intent_eval(san, 1, NULL, 0u, NULL);
+        EngramWriteIntentResult wir = engram_write_intent_eval(fw_fed->text, 1, NULL, 0u, NULL);
         out_result->write_intent_score = wir.score;
         out_result->write_intent_nudge = wir.nudge;
         out_result->write_intent_nudge_text = wir.nudge_text;
@@ -1056,15 +1227,12 @@ ENGRAM_API int engram_enrich_adaptive(
         return -2;
     }
     size_t plen = strlen(prompt);
-    if (plen >= 4095u) {
-        out_result->wall_us = lib_now_us() - t0;
-        return -3;
-    }
-
-    char san[4096];
-    size_t slen = 0;
-    EngramSecResult sr = engram_sec_sanitize_text(prompt, plen, san, sizeof(san), &slen);
-    if (sr.blocked) {
+    EngramPromptTfMap ptf;
+    EngramFocusPlan plan;
+    int prc = lib_prepare_focus_plan(handle, prompt, plen, &ptf, &plan);
+    if (prc == -3) { out_result->wall_us = lib_now_us() - t0; return -3; }
+    if (prc < 0) { out_result->wall_us = lib_now_us() - t0; return -1; }
+    if (prc == 0) {
         out_result->blocked_sec = 1;
         out_result->stop_reason = "blocked_sec";
         out_result->wall_us = lib_now_us() - t0;
@@ -1090,14 +1258,27 @@ ENGRAM_API int engram_enrich_adaptive(
     EngramSeenEntitySet seen;
     engram_cycle_init(&visited);
     engram_seen_init(&seen);
-    engram_seen_add_text(&seen, san, slen);
 
-    /* Hop 1: Score original prompt (up to 8 candidates for elbow K=0..8) */
+    /* Hop 1: Score focused window(s) (up to 8 candidates for elbow K=0..8) */
     int32_t h1_ids[8];
     float   h1_sc[8];
-    int n1 = lib_query_has_unknown_explicit_id(handle, san, slen, dh, bh, &qf)
-           ? 0
-           : lib_score_fast_stack(handle, san, slen, dh, bh, &qf, h1_ids, h1_sc, 8);
+    int n1 = 0;
+    int best_wi = 0;
+    if (plan.n_wins > 0u) {
+        if (!plan.is_long_unstructured) {
+            const EngramFocusWin *fw = &plan.wins[0];
+            if (!lib_query_has_unknown_explicit_id(handle, fw->text, fw->len, dh, bh, &qf)) {
+                n1 = lib_score_fast_stack(handle, fw->text, fw->len, dh, bh, &qf, h1_ids, h1_sc, 8);
+            }
+        } else {
+            int wi = lib_pick_best_lex_window(handle, &plan, &ptf, dh, bh, &qf, h1_ids, h1_sc, 8, &n1);
+            best_wi = (wi >= 0) ? wi : 0;
+            if (wi >= 0 && lib_query_has_unknown_explicit_id(handle, plan.wins[wi].text, plan.wins[wi].len, dh, bh, &qf)) {
+                n1 = 0;
+            }
+        }
+        engram_seen_add_text(&seen, plan.wins[best_wi].text, plan.wins[best_wi].len);
+    }
     out_result->hops_executed = 1;
 
     float s0 = (n1 > 0) ? h1_sc[0] : 0.0f;
@@ -1320,8 +1501,8 @@ ENGRAM_API int engram_enrich_adaptive(
         }
     }
 
-    if (!out_result->blocked_sec) {
-        EngramWriteIntentResult wir = engram_write_intent_eval(san, 1, NULL, 0u, NULL);
+    if (!out_result->blocked_sec && plan.n_wins > 0u) {
+        EngramWriteIntentResult wir = engram_write_intent_eval(plan.wins[best_wi].text, 1, NULL, 0u, NULL);
         out_result->write_intent_score = wir.score;
         out_result->write_intent_nudge = wir.nudge;
         out_result->write_intent_nudge_text = wir.nudge_text;
@@ -1429,15 +1610,12 @@ ENGRAM_API int engram_enrich_with_model(
         return -2;
     }
     size_t qlen = strlen(query);
-    if (qlen >= 4095u) {
-        out_result->wall_us = lib_now_us() - t0;
-        return -3;
-    }
-
-    char san[4096];
-    size_t slen = 0;
-    EngramSecResult sr = engram_sec_sanitize_text(query, qlen, san, sizeof(san), &slen);
-    if (sr.blocked) {
+    EngramPromptTfMap ptf;
+    EngramFocusPlan plan;
+    int prc = lib_prepare_focus_plan(cart_handle, query, qlen, &ptf, &plan);
+    if (prc == -3) { out_result->wall_us = lib_now_us() - t0; return -3; }
+    if (prc < 0) { out_result->wall_us = lib_now_us() - t0; return -1; }
+    if (prc == 0) {
         out_result->blocked_sec = 1;
         out_result->wall_us = lib_now_us() - t0;
         return 0;
@@ -1466,7 +1644,7 @@ ENGRAM_API int engram_enrich_with_model(
     uint64_t dh = (dir_scope && strcmp(dir_scope, "-") != 0) ? lib_fnv1a(dir_scope, strlen(dir_scope)) : 0ULL;
     uint64_t bh = (branch && strcmp(branch, "-") != 0) ? lib_fnv1a(branch, strlen(branch)) : 0ULL;
 
-    if (lib_query_has_unknown_explicit_id(cart_handle, san, slen, dh, bh, &qf)) {
+    if (plan.n_wins == 0u) {
         out_result->wall_us = lib_now_us() - t0;
         return 0;
     }
@@ -1476,107 +1654,202 @@ ENGRAM_API int engram_enrich_with_model(
     if (def_b_score < 2.80f) def_b_score = 2.80f;
     float b_score = (opts && opts->bypass_score > 0.0f) ? opts->bypass_score : def_b_score;
     float b_margin = (opts && opts->bypass_margin > 0.0f) ? opts->bypass_margin : 0.75f;
-
-    /* Stage 1: ~5 us zero-alloc lexical fast-path */
-    int32_t lex_ids[16];
-    float   lex_sc[16];
-    int n_lex = lib_score_fast_stack(cart_handle, san, slen, dh, bh, &qf, lex_ids, lex_sc, 16);
-
-    int can_bypass = (!neural_always && n_lex > 0 && lex_sc[0] >= b_score &&
-                      (n_lex < 2 || (lex_sc[0] - lex_sc[1]) >= b_margin));
     int can_neural = (model_handle != NULL && cart_handle->k_dim > 0u && cart_handle->hdr->n_slots > 0u);
+    const EngramPromptTfMap *use_ptf = plan.is_long_unstructured ? &ptf : NULL;
+
+    /* Rank windows by priority when unstructured long prompt (> 280 chars) */
+    uint32_t order[ENGRAM_FOCUS_MAX_WINS];
+    float    w_prio[ENGRAM_FOCUS_MAX_WINS];
+    int      w_unk[ENGRAM_FOCUS_MAX_WINS];
+    for (uint32_t wi = 0u; wi < plan.n_wins; ++wi) {
+        const EngramFocusWin *fw = &plan.wins[wi];
+        order[wi] = wi;
+        w_unk[wi] = lib_query_has_unknown_explicit_id(cart_handle, fw->text, fw->len, dh, bh, &qf);
+        float lsc = 0.0f;
+        int lhc = 0, lcid = 0;
+        if (!w_unk[wi]) {
+            int32_t tid[2]; float tsc[2]; LibTopMeta tm[2];
+            int nl = lib_score_fast_stack_ex(cart_handle, fw->text, fw->len, dh, bh, &qf, use_ptf, tid, tsc, tm, 2);
+            if (nl > 0) { lsc = tsc[0]; lhc = tm[0].hit_cnt; lcid = tm[0].has_cid; }
+        }
+        int is_q_win = (fw->kind == ENGRAM_WIN_KIND_QUESTION) ? 1 : 0;
+        int is_boiler_win = (plan.is_long_unstructured && !is_q_win && fw->novel_words < 2u && lhc == 0 && !lcid) ? 1 : 0;
+        float kb = is_q_win ? 10.0f
+                 : ((fw->kind == ENGRAM_WIN_KIND_TAIL) ? 2.5f
+                 : ((fw->kind == ENGRAM_WIN_KIND_HEAD) ? 1.0f : 0.0f));
+        float nb = (fw->novel_words >= 2u) ? (0.40f * (float)(fw->novel_words < 10u ? fw->novel_words : 10u)) : 0.0f;
+        if (w_unk[wi]) {
+            w_prio[wi] = -100.0f;
+        } else if (is_boiler_win) {
+            w_prio[wi] = -50.0f;
+        } else {
+            w_prio[wi] = kb + nb + (lcid ? 12.0f : 0.0f) +
+                         ((lhc >= 2) ? (4.5f + lsc * 0.45f) : (lsc * 0.20f)) + fw->salience * 0.30f;
+        }
+    }
+    for (uint32_t a = 1u; a < plan.n_wins; ++a) {
+        uint32_t kv = order[a];
+        uint32_t b = a;
+        while (b > 0u && w_prio[order[b - 1u]] < w_prio[kv]) { order[b] = order[b - 1u]; b--; }
+        order[b] = kv;
+    }
 
     int32_t cand_ids[6];
     float   cand_sc[6];
-    float   cand_cos[6];
-    int n_cand = 0;
-    int neural_abstained = 0;
+    int     n_cand = 0;
+    float   best_ev = -1e30f;
+    uint32_t best_wi = order[0];
+    int     total_toks = 0;
+    uint32_t eval_ran = 0u;
+    uint32_t max_eval = (plan.is_long_unstructured && can_neural) ? 3u : plan.n_wins;
 
-    if (!can_bypass && can_neural) {
-        /* Stage 2: In-process zero-reload EGB1/EGB2 neural cascade (~3.6 ms!) */
-        float q_emb[1024];
-        int nt = 0;
-        int odim = engram_bert_encode(&model_handle->bm, san, q_emb, 1024u, &nt);
-        if (odim > 0 && cart_handle->k_dim <= (uint32_t)odim) {
-            if (out_used_neural) *out_used_neural = 1;
-            if (cart_handle->k_dim < (uint32_t)odim) {
-                float n2 = 0.0f;
-                for (uint32_t d = 0; d < cart_handle->k_dim; ++d) n2 += q_emb[d] * q_emb[d];
-                float inv = 1.0f / sqrtf(n2 + 1e-12f);
-                for (uint32_t d = 0; d < cart_handle->k_dim; ++d) q_emb[d] *= inv;
+    for (uint32_t oi = 0u; oi < plan.n_wins && eval_ran < max_eval; ++oi) {
+        uint32_t wi = order[oi];
+        if (w_unk[wi] || w_prio[wi] <= -40.0f) continue;
+        if (plan.is_long_unstructured && can_neural && eval_ran >= 2u && (n_cand > 0 || total_toks >= 56)) break;
+        if (plan.is_long_unstructured && can_neural && eval_ran >= 1u && total_toks >= 72) break;
+        eval_ran++;
+
+        const EngramFocusWin *fw = &plan.wins[wi];
+        int is_q = (fw->kind == ENGRAM_WIN_KIND_QUESTION) ? 1 : 0;
+        int has_qm = (strchr(fw->text, '?') != NULL) ? 1 : 0;
+
+        int32_t lex_ids[16];
+        float   lex_sc[16];
+        LibTopMeta lex_m[16];
+        int n_lex = lib_score_fast_stack_ex(cart_handle, fw->text, fw->len, dh, bh, &qf, use_ptf, lex_ids, lex_sc, lex_m, 16);
+
+        int small_single_block = (cart_handle->hdr->n_slots < 1000u && n_lex > 0 &&
+                                  !lex_m[0].has_cid && !has_qm && lex_m[0].hit_cnt <= 1 && lex_m[0].max_elen <= 5u);
+        int can_bypass = 0;
+        if (!neural_always && n_lex > 0 && !small_single_block &&
+            lex_sc[0] >= b_score && (n_lex < 2 || (lex_sc[0] - lex_sc[1]) >= b_margin)) {
+            if (!plan.is_long_unstructured || lex_m[0].has_cid || lex_m[0].hit_cnt >= 2) {
+                can_bypass = 1;
             }
-            double cos_sum = 0.0, cos_sum2 = 0.0;
-            uint32_t n_elig = 0u;
-            for (uint32_t j = 0; j < cart_handle->hdr->n_slots; ++j) {
-                if (!lib_slot_eligible(cart_handle, j, dh, bh, &qf)) continue;
-                float cos_s = cart_handle->k_is_int8
-                    ? engram_kvec_dot_f32_i8(q_emb, cart_handle->k_vecs_raw + (size_t)j * cart_handle->k_stride, cart_handle->k_dim)
-                    : lib_dot_f32_plain(q_emb, cart_handle->k_vecs_f32 + (size_t)j * (size_t)cart_handle->k_dim, cart_handle->k_dim);
-                if (!isfinite(cos_s)) continue;
-                cos_sum += (double)cos_s;
-                cos_sum2 += (double)cos_s * (double)cos_s;
-                n_elig++;
-                float lb = 0.0f;
-                for (int k = 0; k < n_lex; ++k) {
-                    if (lex_ids[k] == (int32_t)j) { lb = lex_sc[k]; break; }
+        }
+
+        int32_t w_ids[6];
+        float   w_sc[6];
+        float   w_cos[6];
+        int     wn = 0;
+        int     w_abstained = 0;
+        float   w_ev = -1e30f;
+
+        if (!can_bypass && can_neural) {
+            float q_emb[1024];
+            int nt = 0;
+            int odim = engram_bert_encode(&model_handle->bm, fw->text, q_emb, 1024u, &nt);
+            total_toks += nt;
+            if (odim > 0 && cart_handle->k_dim <= (uint32_t)odim) {
+                if (out_used_neural) *out_used_neural = 1;
+                if (cart_handle->k_dim < (uint32_t)odim) {
+                    float n2 = 0.0f;
+                    for (uint32_t d = 0; d < cart_handle->k_dim; ++d) n2 += q_emb[d] * q_emb[d];
+                    float inv = 1.0f / sqrtf(n2 + 1e-12f);
+                    for (uint32_t d = 0; d < cart_handle->k_dim; ++d) q_emb[d] *= inv;
                 }
-                float lb_norm = (lb > 0.0f) ? (lb / (lb + 6.0f)) : 0.0f;
-                float fused = 0.78f * cos_s + 0.22f * lb_norm;
-                if (n_cand < 6) {
-                    int pos = n_cand++;
-                    while (pos > 0 && cand_sc[pos - 1] < fused) {
-                        cand_sc[pos] = cand_sc[pos - 1];
-                        cand_ids[pos] = cand_ids[pos - 1];
-                        cand_cos[pos] = cand_cos[pos - 1];
-                        pos--;
+                double cos_sum = 0.0, cos_sum2 = 0.0;
+                uint32_t n_elig = 0u;
+                for (uint32_t j = 0; j < cart_handle->hdr->n_slots; ++j) {
+                    if (!lib_slot_eligible(cart_handle, j, dh, bh, &qf)) continue;
+                    float cos_s = cart_handle->k_is_int8
+                        ? engram_kvec_dot_f32_i8(q_emb, cart_handle->k_vecs_raw + (size_t)j * cart_handle->k_stride, cart_handle->k_dim)
+                        : lib_dot_f32_plain(q_emb, cart_handle->k_vecs_f32 + (size_t)j * (size_t)cart_handle->k_dim, cart_handle->k_dim);
+                    if (!isfinite(cos_s)) continue;
+                    cos_sum += (double)cos_s;
+                    cos_sum2 += (double)cos_s * (double)cos_s;
+                    n_elig++;
+                    float lb = 0.0f;
+                    for (int k = 0; k < n_lex; ++k) {
+                        if (lex_ids[k] == (int32_t)j) { lb = lex_sc[k]; break; }
                     }
-                    cand_sc[pos] = fused;
-                    cand_ids[pos] = (int32_t)j;
-                    cand_cos[pos] = cos_s;
-                } else if (fused > cand_sc[5]) {
-                    int pos = 5;
-                    while (pos > 0 && cand_sc[pos - 1] < fused) {
-                        cand_sc[pos] = cand_sc[pos - 1];
-                        cand_ids[pos] = cand_ids[pos - 1];
-                        cand_cos[pos] = cand_cos[pos - 1];
-                        pos--;
+                    float lb_norm = (lb > 0.0f) ? (lb / (lb + 6.0f)) : 0.0f;
+                    float fused = 0.78f * cos_s + 0.22f * lb_norm;
+                    if (wn < 6) {
+                        int pos = wn++;
+                        while (pos > 0 && w_sc[pos - 1] < fused) {
+                            w_sc[pos] = w_sc[pos - 1]; w_ids[pos] = w_ids[pos - 1]; w_cos[pos] = w_cos[pos - 1];
+                            pos--;
+                        }
+                        w_sc[pos] = fused; w_ids[pos] = (int32_t)j; w_cos[pos] = cos_s;
+                    } else if (fused > w_sc[5]) {
+                        int pos = 5;
+                        while (pos > 0 && w_sc[pos - 1] < fused) {
+                            w_sc[pos] = w_sc[pos - 1]; w_ids[pos] = w_ids[pos - 1]; w_cos[pos] = w_cos[pos - 1];
+                            pos--;
+                        }
+                        w_sc[pos] = fused; w_ids[pos] = (int32_t)j; w_cos[pos] = cos_s;
                     }
-                    cand_sc[pos] = fused;
-                    cand_ids[pos] = (int32_t)j;
-                    cand_cos[pos] = cos_s;
                 }
-            }
-            if (n_cand > 0 && n_elig >= 32u) {
-                float mu = (float)(cos_sum / (double)n_elig);
-                double var = ((cos_sum2 / (double)n_elig) - (double)mu * (double)mu);
-                float sd = (var > 0.0009) ? (float)sqrt(var) : 0.030f;
-                float ev_z = sqrtf(2.0f * logf((float)n_elig));
-                float c0 = cand_cos[0];
-                float exc0 = c0 - mu;
-                float z0 = exc0 / sd;
-                float top_lb = 0.0f;
-                for (int k = 0; k < n_lex; ++k) if (lex_ids[k] == cand_ids[0]) { top_lb = lex_sc[k]; break; }
-                int is_egb2 = (model_handle->bm.hdr.magic == MAGIC_BERT_EGB2) ? 1 : 0;
-                int lex_grounded = (top_lb >= cart_handle->noise.noise_floor * 1.5f);
-                if (!lex_grounded &&
-                    ((z0 < ev_z + 0.10f && exc0 < 0.225f) ||
-                     (exc0 < 0.200f && c0 < (is_egb2 ? 0.640f : 0.700f)))) {
-                    n_cand = 0;
-                    neural_abstained = 1;
+                if (wn > 0 && n_elig >= 32u) {
+                    float mu = (float)(cos_sum / (double)n_elig);
+                    double var = ((cos_sum2 / (double)n_elig) - (double)mu * (double)mu);
+                    float sd = (var > 0.0009) ? (float)sqrt(var) : 0.030f;
+                    float ev_z = sqrtf(2.0f * logf((float)n_elig));
+                    float c0 = w_cos[0];
+                    float exc0 = c0 - mu;
+                    float z0 = exc0 / sd;
+                    float top_lb = 0.0f;
+                    int top_ehc = 0, top_cid = 0;
+                    uint16_t top_mel = 0u;
+                    for (int k = 0; k < n_lex; ++k) {
+                        if (lex_ids[k] == w_ids[0]) {
+                            top_lb = lex_sc[k]; top_ehc = lex_m[k].hit_cnt;
+                            top_cid = lex_m[k].has_cid; top_mel = lex_m[k].max_elen;
+                            break;
+                        }
+                    }
+                    int is_egb2 = (model_handle->bm.hdr.magic == MAGIC_BERT_EGB2) ? 1 : 0;
+                    int small_single_short = (n_elig < 1000u && !top_cid && !has_qm && top_ehc == 1 && top_mel <= 5u);
+                    int lex_grounded = 0;
+                    if (plan.is_long_unstructured && !is_q) {
+                        lex_grounded = (top_cid != 0) || (top_ehc >= 2 && top_lb >= cart_handle->noise.noise_floor * 1.25f);
+                    } else if (!small_single_short) {
+                        lex_grounded = (top_cid != 0) || (top_ehc >= 1 && top_lb >= cart_handle->noise.noise_floor * 1.5f);
+                    }
+                    float small_c_floor = is_egb2 ? 0.680f : 0.740f;
+                    if (!lex_grounded &&
+                        ((z0 < ev_z + 0.10f && exc0 < 0.225f) ||
+                         (exc0 < 0.200f && c0 < (is_egb2 ? 0.640f : 0.700f)) ||
+                         (n_elig < 1000u && (top_ehc == 0 || small_single_short) && exc0 < 0.170f && c0 < small_c_floor) ||
+                         (plan.is_long_unstructured && !is_q && (z0 < ev_z + 0.40f || exc0 < 0.195f)))) {
+                        wn = 0;
+                        w_abstained = 1;
+                    } else {
+                        w_ev = (w_sc[0] - 0.78f * mu) + (top_ehc >= 2 ? 0.12f : 0.0f) + (is_q ? 0.06f : 0.0f);
+                    }
+                } else if (wn > 0) {
+                    w_ev = w_sc[0];
                 }
             }
         }
-    }
-    if (!neural_abstained && n_cand == 0 && n_lex > 0) {
-        n_cand = (n_lex < 6) ? n_lex : 6;
-        for (int i = 0; i < n_cand; ++i) { cand_ids[i] = lex_ids[i]; cand_sc[i] = lex_sc[i]; }
+        if (!w_abstained && wn == 0 && n_lex > 0) {
+            int lex_ok = !plan.is_long_unstructured ||
+                         (lex_sc[0] >= cart_handle->noise.noise_floor &&
+                          (lex_m[0].has_cid || lex_m[0].hit_cnt >= 2 || (is_q && lex_m[0].hit_cnt >= 1)));
+            if (lex_ok) {
+                wn = (n_lex < 6) ? n_lex : 6;
+                for (int i = 0; i < wn; ++i) { w_ids[i] = lex_ids[i]; w_sc[i] = lex_sc[i]; }
+                w_ev = w_sc[0] + (is_q ? 1.5f : 0.0f);
+            }
+        }
+        if (wn > 0 && w_ev > best_ev) {
+            best_ev = w_ev;
+            best_wi = wi;
+            n_cand = wn;
+            for (int i = 0; i < wn; ++i) { cand_ids[i] = w_ids[i]; cand_sc[i] = w_sc[i]; }
+        }
+        if (!plan.is_long_unstructured) break;
+        if (wn > 0 && (can_bypass || (is_q && w_ev >= 0.18f) || w_ev >= 0.24f)) break;
     }
 
     int32_t cnt = 0;
+    const EngramFocusWin *bw = &plan.wins[best_wi];
     if (org_h) {
         int32_t org_ids[4];
         float   org_sc[4];
-        int no = lib_score_fast_stack(org_h, san, slen, dh, bh, &qf, org_ids, org_sc, 2);
+        int no = lib_score_fast_stack_ex(org_h, bw->text, bw->len, dh, bh, &qf, use_ptf, org_ids, org_sc, NULL, 2);
         for (int i = 0; i < no && cnt < 3; ++i) {
             uint32_t tl = 0;
             out_result->slot_ids[cnt] = org_ids[i];
@@ -1633,7 +1906,7 @@ ENGRAM_API int engram_enrich_with_model(
         }
     }
     if (!out_result->blocked_sec) {
-        EngramWriteIntentResult wir = engram_write_intent_eval(san, 1, NULL, 0u, NULL);
+        EngramWriteIntentResult wir = engram_write_intent_eval(bw->text, 1, NULL, 0u, NULL);
         out_result->write_intent_score = wir.score;
         out_result->write_intent_nudge = wir.nudge;
         out_result->write_intent_nudge_text = wir.nudge_text;

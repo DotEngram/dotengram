@@ -1073,25 +1073,45 @@ static inline EngramSecResult engram_sec_sanitize_text(
         return r;
     }
 
-    /* Pass 2: Build homoglyph/diacritic-folded ASCII & lowercase UTF-8 views */
+    /* Pass 2 & 3: Homoglyph/core + encoded smuggling checks.
+     * Single fast pass for <= 7500 B; overlapping 7168 B windows (512 B overlap) for long prompts (up to 32 KiB+). */
     const char *src = (out && out_cap > 0) ? out : in;
     size_t slen = (out && out_cap > 0) ? w : in_len;
 
     char folded[8192];
     char u8low[8192];
-    size_t flen = engram_sec_build_folded(src, slen, folded, sizeof(folded), &r.had_homoglyphs);
-    size_t ulen = engram_sec_utf8_lower_keep_nonascii(src, slen, u8low, sizeof(u8low));
+    if (slen <= 7500u) {
+        size_t flen = engram_sec_build_folded(src, slen, folded, sizeof(folded), &r.had_homoglyphs);
+        size_t ulen = engram_sec_utf8_lower_keep_nonascii(src, slen, u8low, sizeof(u8low));
 
-    if (engram_sec_check_core(folded, flen, u8low, ulen, &r.reason, &r.category)) {
-        r.blocked = 1;
-        return r;
-    }
-
-    /* Pass 3: Encoded payload smuggling (Base64 / URL %XX / \xHH / continuous hex) */
-    if (engram_sec_check_encoded(src, slen, &r.reason, &r.category)) {
-        r.blocked = 1;
-        r.had_encoded_payload = 1;
-        return r;
+        if (engram_sec_check_core(folded, flen, u8low, ulen, &r.reason, &r.category)) {
+            r.blocked = 1;
+            return r;
+        }
+        if (engram_sec_check_encoded(src, slen, &r.reason, &r.category)) {
+            r.blocked = 1;
+            r.had_encoded_payload = 1;
+            return r;
+        }
+    } else {
+        size_t off = 0u;
+        while (off < slen) {
+            size_t clen = slen - off;
+            if (clen > 7168u) clen = 7168u;
+            size_t flen = engram_sec_build_folded(src + off, clen, folded, sizeof(folded), &r.had_homoglyphs);
+            size_t ulen = engram_sec_utf8_lower_keep_nonascii(src + off, clen, u8low, sizeof(u8low));
+            if (engram_sec_check_core(folded, flen, u8low, ulen, &r.reason, &r.category)) {
+                r.blocked = 1;
+                return r;
+            }
+            if (engram_sec_check_encoded(src + off, clen, &r.reason, &r.category)) {
+                r.blocked = 1;
+                r.had_encoded_payload = 1;
+                return r;
+            }
+            if (off + clen >= slen) break;
+            off += 6656u;
+        }
     }
 
     return r;
