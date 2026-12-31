@@ -180,15 +180,18 @@ def find_model() -> str:
     return ""
 
 
-def try_auto_capture(engram_bin: str, cart: str, prompt: str, env: dict) -> dict:
+def try_auto_capture(engram_bin: str, cart: str, prompt: str, env: dict, neural_confirmed: bool = False) -> dict:
     """Direct auto-save for clear standalone directives (speech-hardened & injection-filtered)."""
     cart_p = Path(cart)
     jsonl_p = cart_p.with_name("me.jsonl" if cart_p.name == "me.engram" else "blocks.jsonl")
     if not jsonl_p.parent.is_dir():
         return {}
+    cmd = [engram_bin, "capture-hook", "--jsonl", str(jsonl_p), "--cart", str(cart_p)]
+    if neural_confirmed:
+        cmd.append("--neural-confirmed")
     try:
         proc = subprocess.run(
-            [engram_bin, "capture-hook", "--jsonl", str(jsonl_p), "--cart", str(cart_p)],
+            cmd,
             input=json.dumps({"user_message": prompt}, ensure_ascii=False),
             capture_output=True,
             text=True,
@@ -256,6 +259,7 @@ def main() -> None:
     badges = res.get("conflict_badges") or []
     wi_score = float(res.get("write_intent_score") or 0.0)
     wi_nudge = bool(res.get("write_intent_nudge"))
+    wi_used_head = bool(res.get("write_intent_used_head"))
     wall_ms = float(res.get("wall_ms") or 0.0)
     toks = int(res.get("total_tokens") or 0)
 
@@ -264,7 +268,7 @@ def main() -> None:
     saved_key = ""
     nudge_text = ""
     if wi_score >= 0.80 and auto_save_enabled and len(prompt) <= 600:
-        cap = try_auto_capture(engram_bin, cart, prompt, env)
+        cap = try_auto_capture(engram_bin, cart, prompt, env, neural_confirmed=wi_used_head)
         if cap.get("captured") and not cap.get("blocked_sec"):
             saved_key = str(cap.get("key") or "memory")
             wall_ms += float(cap.get("wall_ms") or 0.0)
@@ -410,11 +414,13 @@ function extractLastUserText(messages) {
   return "";
 }
 
-function tryAutoCapture(cart, prompt, env) {
+function tryAutoCapture(cart, prompt, env, neuralConfirmed = false) {
   const jsonl = join(dirname(cart), basename(cart) === "me.engram" ? "me.jsonl" : "blocks.jsonl");
+  const args = ["capture-hook", "--jsonl", jsonl, "--cart", cart];
+  if (neuralConfirmed) args.push("--neural-confirmed");
   const proc = spawnSync(
     ENGRAM_BIN,
-    ["capture-hook", "--jsonl", jsonl, "--cart", cart],
+    args,
     {
       input: JSON.stringify({ user_message: prompt }),
       encoding: "utf8",
@@ -470,6 +476,7 @@ function enrichPrompt(prompt, cwd) {
   const badges = Array.isArray(res.conflict_badges) ? res.conflict_badges : [];
   const wiScore = Number(res.write_intent_score || 0);
   const wiNudge = Boolean(res.write_intent_nudge);
+  const wiUsedHead = Boolean(res.write_intent_used_head);
   let wallMs = Number(res.wall_ms || 0);
   const toks = Number(res.total_tokens || 0);
 
@@ -477,7 +484,7 @@ function enrichPrompt(prompt, cwd) {
   let savedKey = "";
   let nudgeText = "";
   if (wiScore >= 0.8 && autoSave && clean.length <= 600) {
-    const cap = tryAutoCapture(cart, clean, env);
+    const cap = tryAutoCapture(cart, clean, env, wiUsedHead);
     if (cap && cap.captured && !cap.blocked_sec) {
       savedKey = String(cap.key || "memory");
       wallMs += Number(cap.wall_ms || 0);

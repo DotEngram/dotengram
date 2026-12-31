@@ -67,15 +67,18 @@ def find_model() -> str:
     return ""
 
 
-def try_auto_capture(engram_bin: str, cart: str, prompt: str, env: dict) -> dict:
+def try_auto_capture(engram_bin: str, cart: str, prompt: str, env: dict, neural_confirmed: bool = False) -> dict:
     """Direct auto-save for clear standalone directives (speech-hardened & injection-filtered)."""
     cart_p = Path(cart)
     jsonl_p = cart_p.with_name("me.jsonl" if cart_p.name == "me.engram" else "blocks.jsonl")
     if not jsonl_p.parent.is_dir():
         return {}
+    cmd = [engram_bin, "capture-hook", "--jsonl", str(jsonl_p), "--cart", str(cart_p)]
+    if neural_confirmed:
+        cmd.append("--neural-confirmed")
     try:
         proc = subprocess.run(
-            [engram_bin, "capture-hook", "--jsonl", str(jsonl_p), "--cart", str(cart_p)],
+            cmd,
             input=json.dumps({"user_message": prompt}, ensure_ascii=False),
             capture_output=True,
             text=True,
@@ -143,6 +146,7 @@ def main() -> None:
     badges = res.get("conflict_badges") or []
     wi_score = float(res.get("write_intent_score") or 0.0)
     wi_nudge = bool(res.get("write_intent_nudge"))
+    wi_used_head = bool(res.get("write_intent_used_head"))
     wall_ms = float(res.get("wall_ms") or 0.0)
     toks = int(res.get("total_tokens") or 0)
 
@@ -151,7 +155,7 @@ def main() -> None:
     saved_key = ""
     nudge_text = ""
     if wi_score >= 0.80 and auto_save_enabled and len(prompt) <= 600:
-        cap = try_auto_capture(engram_bin, cart, prompt, env)
+        cap = try_auto_capture(engram_bin, cart, prompt, env, neural_confirmed=wi_used_head)
         if cap.get("captured") and not cap.get("blocked_sec"):
             saved_key = str(cap.get("key") or "memory")
             wall_ms += float(cap.get("wall_ms") or 0.0)

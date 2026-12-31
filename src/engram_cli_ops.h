@@ -2690,6 +2690,37 @@ static int engram_find_default_model_path(char *out_path, size_t cap) {
     return 0;
 }
 
+/* Discover sibling 1 KB Write-Intent head (`<stem>.wi.bin` or `<stem>_wi_head.bin`) next to a model file */
+static int engram_find_sibling_wi_head(const char *model_path, char *out_path, size_t cap) {
+    if (!model_path || !model_path[0] || !out_path || cap < 16u) return 0;
+    out_path[0] = '\0';
+    size_t ml = strlen(model_path);
+    size_t stem_len = ml;
+    static const char *const SUFFS[] = {".engram.model", ".egb1", ".egb2", ".bin"};
+    for (size_t i = 0; i < sizeof(SUFFS) / sizeof(SUFFS[0]); ++i) {
+        size_t sl = strlen(SUFFS[i]);
+        if (ml > sl && strcmp(model_path + (ml - sl), SUFFS[i]) == 0) {
+            stem_len = ml - sl;
+            break;
+        }
+    }
+    if (stem_len == 0u || stem_len + 16u >= cap) return 0;
+    static const char *const WI_EXTS[] = {".wi.bin", "_wi_head.bin"};
+    for (size_t i = 0; i < sizeof(WI_EXTS) / sizeof(WI_EXTS[0]); ++i) {
+        char cand[1088];
+        if (stem_len + strlen(WI_EXTS[i]) + 1u >= sizeof(cand)) continue;
+        memcpy(cand, model_path, stem_len);
+        snprintf(cand + stem_len, sizeof(cand) - stem_len, "%s", WI_EXTS[i]);
+        FILE *f = fopen(cand, "rb");
+        if (f) {
+            fclose(f);
+            snprintf(out_path, cap, "%s", cand);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int compile_jsonl_internal(
     const char *jsonl_path, const char *out_cart,
     const char *genswap_dir, const char *genswap_prefix,
@@ -5030,6 +5061,9 @@ typedef struct {
     int         n;
     int         used_neural;
     int         abstained;
+    int         has_qvec;
+    int         qvec_is_egb2;
+    float       qvec[ENGRAM_WI_DIM];
     float       cos_bg_mean;
     float       cos_bg_std;
     const char *mode_name;
@@ -5218,6 +5252,19 @@ static int cart_egb_hybrid_search_ex_c11(
     int nt = 0;
     int odim = engram_bert_encode(bm, enc_in, q_emb, 1024u, &nt);
     if (out_bert_tokens) *out_bert_tokens = nt;
+    if (odim >= (int)ENGRAM_WI_DIM) {
+        float n2w = 0.0f;
+        for (uint32_t d = 0; d < ENGRAM_WI_DIM; ++d) {
+            out->qvec[d] = q_emb[d];
+            n2w += q_emb[d] * q_emb[d];
+        }
+        if ((uint32_t)odim > ENGRAM_WI_DIM && n2w > 1e-12f) {
+            float invw = 1.0f / sqrtf(n2w);
+            for (uint32_t d = 0; d < ENGRAM_WI_DIM; ++d) out->qvec[d] *= invw;
+        }
+        out->has_qvec = 1;
+        out->qvec_is_egb2 = is_egb2;
+    }
     if (odim > 0 && cart->k_dim > 0u && cart->k_dim <= (uint32_t)odim && cart->hdr->n_slots > 0u) {
         if (cart->k_dim < (uint32_t)odim) {
             float n2 = 0.0f;
@@ -5282,7 +5329,12 @@ static int cart_egb_hybrid_search_ex_c11(
             float z0 = exc0 / sd;
             int abstain = 0;
             if (n_elig < 32u) {
-                if (top_ehcnt == 0 && top_lscore <= 0.0f && c0 < 0.40f) abstain = 1;
+                float tiny_c_floor = is_egb2 ? (has_qmark ? 0.610f : 0.660f)
+                                             : (has_qmark ? 0.650f : 0.710f);
+                int small_single_short = (!top_cid[0] && !has_qmark && top_ehcnt == 1 && top_melen <= 5u);
+                if (((top_ehcnt == 0 && top_lscore <= 0.0f) || small_single_short) && c0 < tiny_c_floor) {
+                    abstain = 1;
+                }
             } else {
                 float ev_z = sqrtf(2.0f * logf((float)n_elig));
                 /* On small/medium cartridges (<1000 slots), a casual short ack without `?` that matches
@@ -6657,6 +6709,7 @@ static int cmd_enrich_adaptive_cli(
     int         top_k_mode,
     float       elbow_ratio,
     int         wi_enabled,
+    const char *wi_head_path,
     const char *model_path,
     int         neural_always
 ) {
@@ -6750,6 +6803,10 @@ static int cmd_enrich_adaptive_cli(
     float h1_sc[8];
     int n1 = 0;
     int h1_used_neural = 0;
+    int h1_has_qvec = 0;
+    int h1_qvec_is_egb2 = 0;
+    float h1_qvec[ENGRAM_WI_DIM];
+    memset(h1_qvec, 0, sizeof(h1_qvec));
     float h1_neural_bg_mu = 0.0f;
     const char *h1_abstain_rsn = NULL;
     char best_win[ENGRAM_MAX_BLOCK_BYTES];
@@ -6766,6 +6823,9 @@ static int cmd_enrich_adaptive_cli(
             return 1;
         }
         h1_used_neural = hres.used_neural;
+        h1_has_qvec = hres.has_qvec;
+        h1_qvec_is_egb2 = hres.qvec_is_egb2;
+        if (hres.has_qvec) memcpy(h1_qvec, hres.qvec, sizeof(h1_qvec));
         h1_neural_bg_mu = hres.cos_bg_mean;
         if (hres.abstained) h1_abstain_rsn = hres.stop_reason;
         n1 = hres.n;
@@ -7110,7 +7170,62 @@ static int cmd_enrich_adaptive_cli(
     if (n_out > 0) br = engram_sec_sanitize_bundle(out_ptrs, out_lens, (size_t)n_out);
     EngramWriteIntentResult wir;
     memset(&wir, 0, sizeof(wir));
-    if (wi_enabled && !br.blocked) wir = engram_write_intent_eval(focus_q, 1, NULL, 0u, NULL);
+    if (wi_enabled && !br.blocked) {
+        EngramWriteIntentHead wi_head;
+        memset(&wi_head, 0, sizeof(wi_head));
+        char auto_wi[1088];
+        const char *use_wi_path = (wi_head_path && wi_head_path[0]) ? wi_head_path : NULL;
+        if (!use_wi_path && is_egb_model && model_path && model_path[0] &&
+            engram_find_sibling_wi_head(model_path, auto_wi, sizeof(auto_wi))) {
+            use_wi_path = auto_wi;
+        }
+        if (use_wi_path) (void)engram_wi_head_load_file(use_wi_path, &wi_head);
+
+        const float *wi_qv_ptr = NULL;
+        size_t wi_qdim = 0u;
+        float wi_qbuf[ENGRAM_WI_DIM];
+        if (wi_head.enabled && focus_ql >= 10u && focus_ql <= 1200u) {
+            int wi_is_q = (focus_q[focus_ql - 1u] == '?');
+            if (!wi_is_q) {
+                if (h1_has_qvec && h1_qvec_is_egb2) {
+                    /* EGB2 multilingual head shares the exact prefix-free query vector (`0.000 ms` extra!) */
+                    wi_qv_ptr = h1_qvec;
+                    wi_qdim = ENGRAM_WI_DIM;
+                } else if (is_egb_model && model_path && model_path[0]) {
+                    /* EGB1 (engram-1) WI subspace uses LEAF query prefix; EGB2 uses raw focus_q */
+                    EngramBertModel wi_bm;
+                    if (engram_bert_load(model_path, &wi_bm) == 0) {
+                        char wi_in[1408];
+                        const char *enc_s = focus_q;
+                        if (wi_bm.hdr.magic == MAGIC_BERT_EGB1) {
+                            snprintf(wi_in, sizeof(wi_in),
+                                     "Represent this sentence for searching relevant passages: %.1200s",
+                                     focus_q);
+                            enc_s = wi_in;
+                        }
+                        float full_v[1024];
+                        int wi_nt = 0;
+                        int wi_od = engram_bert_encode(&wi_bm, enc_s, full_v, 1024u, &wi_nt);
+                        if (wi_od >= (int)ENGRAM_WI_DIM) {
+                            float n2 = 0.0f;
+                            for (uint32_t d = 0; d < ENGRAM_WI_DIM; ++d) {
+                                wi_qbuf[d] = full_v[d];
+                                n2 += full_v[d] * full_v[d];
+                            }
+                            if ((uint32_t)wi_od > ENGRAM_WI_DIM && n2 > 1e-12f) {
+                                float inv = 1.0f / sqrtf(n2);
+                                for (uint32_t d = 0; d < ENGRAM_WI_DIM; ++d) wi_qbuf[d] *= inv;
+                            }
+                            wi_qv_ptr = wi_qbuf;
+                            wi_qdim = ENGRAM_WI_DIM;
+                        }
+                        engram_bert_free(&wi_bm);
+                    }
+                }
+            }
+        }
+        wir = engram_write_intent_eval(focus_q, 1, wi_qv_ptr, wi_qdim, wi_head.enabled ? &wi_head : NULL);
+    }
 
     double ms = engram_os_now_ms() - t0;
     printf("{\"cmd\":\"enrich\",\"mode\":\"adaptive_multihop_c11\",\"blocked_sec\":%s,"
@@ -7130,8 +7245,9 @@ static int cmd_enrich_adaptive_cli(
            cdec.rel_margin, cdec.bypass_neural ? "true" : "false", cdec.reason,
            conf_pairs, ms);
     if (wi_enabled) {
-        printf("\"write_intent_score\":%.3f,\"write_intent_nudge\":%s,\"write_intent_tokens\":%d,",
-               wir.score, wir.nudge ? "true" : "false", wir.nudge ? ENGRAM_WI_NUDGE_TOKS : 0);
+        printf("\"write_intent_score\":%.3f,\"write_intent_nudge\":%s,\"write_intent_used_head\":%s,\"write_intent_band\":\"%s\",\"write_intent_tokens\":%d,",
+               wir.score, wir.nudge ? "true" : "false", wir.used_head ? "true" : "false",
+               wir.band_name ? wir.band_name : "ignore", wir.nudge ? ENGRAM_WI_NUDGE_TOKS : 0);
     }
     fputs("\"slot_ids\":[", stdout);
     if (!br.blocked) for (int i = 0; i < n_out; ++i) { if (i > 0) putchar(','); printf("%d", out_slots[i]); }
@@ -7188,7 +7304,7 @@ static void engram_derive_pending_path(const char *jsonl_path, const char *overr
 
 static int cmd_capture_hook_cli(
     const char *jsonl_path, const char *cart_path,
-    int dry_run, int stage_mode, const char *pending_path_opt
+    int dry_run, int stage_mode, const char *pending_path_opt, int neural_confirmed
 ) {
     double t0 = engram_os_now_ms();
     char *in_buf = (char *)malloc(65536u);
@@ -7205,7 +7321,7 @@ static int cmd_capture_hook_cli(
         return 0;
     }
 
-    EngramCaptureDecision dec = engram_capture_evaluate(raw_msg);
+    EngramCaptureDecision dec = engram_capture_evaluate_ex(raw_msg, neural_confirmed);
     if (dec.blocked_sec) {
         if (jsonl_path && jsonl_path[0] && !dry_run) {
             engram_audit_auto_log(jsonl_path, "capture_blocked_sec", jsonl_path, dec.reason);
@@ -7665,6 +7781,9 @@ typedef struct {
     const char *filename;
     const char *default_url;
     const char *default_sha256;
+    const char *wi_filename;
+    const char *wi_url;
+    const char *wi_sha256;
     const char *desc;
 } EngramModelSpec;
 
@@ -7675,6 +7794,9 @@ static const EngramModelSpec *engram_model_catalog(size_t *cnt_out) {
             "engram-1.engram.model",
             "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.engram.model",
             "5eab88b7d4c114fc716df5021b73214af18b91e62de4ded99d31c6ac4ad08ba6",
+            "engram-1.wi.bin",
+            "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.wi.bin",
+            "0fd98a18830ebf03413cdb9994a9fca416a72129a257dcff64ce10487c169efe",
             "Default English local model (19.7 MiB, CPU-only, optional; lexical fast-path works offline)"
         },
         {
@@ -7682,6 +7804,9 @@ static const EngramModelSpec *engram_model_catalog(size_t *cnt_out) {
             "engram-1-multilingual.engram.model",
             "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/engram-1-multilingual.engram.model",
             "bff7d6679c57d02257e760c82dff3e8113b966f0b11c746d763e552ae67d8eeb",
+            "engram-1-multilingual.wi.bin",
+            "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/engram-1-multilingual.wi.bin",
+            "c462e8454770bd8c9346d5977273b0dbf1d30258bc2686cc545a9243c3ed237e",
             "14-Language local model incl. EN/ZH/HI/Hinglish/ES/DE/FR/RO/JA/PT/AR (67.8 MiB, CPU-only)"
         }
     };
@@ -7938,11 +8063,38 @@ static int cmd_model_cli(int sub_argc, char **sub_argv) {
             return 1;
         }
         engram_audit_auto_log(final_path, "model_pull", final_path, actual);
+
+        /* Also pull & SHA-256-verify the tiny 1 KB companion Write-Intent head (`*.wi.bin`) */
+        int wi_pulled = 0;
+        if (spec->wi_filename && spec->wi_filename[0] && spec->wi_url && spec->wi_sha256) {
+            char wi_url_buf[1024], wi_tmp[1088], wi_final[1088];
+            if (base_url && base_url[0]) {
+                size_t bl = strlen(base_url);
+                int has_sl = (bl > 0u && base_url[bl - 1u] == '/');
+                snprintf(wi_url_buf, sizeof(wi_url_buf), "%.700s%s%s", base_url, has_sl ? "" : "/", spec->wi_filename);
+            } else {
+                snprintf(wi_url_buf, sizeof(wi_url_buf), "%.900s", spec->wi_url);
+            }
+            snprintf(wi_tmp, sizeof(wi_tmp), "%.800s/.engram_wi_%lu.tmp", dest_dir, pid_v);
+            snprintf(wi_final, sizeof(wi_final), "%.800s/%s", dest_dir, spec->wi_filename);
+            if (model_download_http(wi_url_buf, wi_tmp) == 0) {
+                char wi_act[65];
+                if (engram_sha256_file_hex(wi_tmp, wi_act) && model_sha256_eq_ci(wi_act, spec->wi_sha256) &&
+                    engram_os_atomic_replace(wi_tmp, wi_final) == ENGRAM_OK) {
+                    wi_pulled = 1;
+                } else {
+                    engram_os_unlink(wi_tmp);
+                }
+            } else {
+                engram_os_unlink(wi_tmp);
+            }
+        }
+
         double ms = engram_os_now_ms() - t0;
         printf("{\"cmd\":\"model-pull\",\"model\":\"%s\",\"ok\":true,\"path\":", mname);
         print_json_escaped(final_path, strlen(final_path));
-        printf(",\"bytes\":%lld,\"verified_sha256\":\"%s\",\"wall_ms\":%.2f}\n",
-               (long long)fsz, actual, ms);
+        printf(",\"bytes\":%lld,\"verified_sha256\":\"%s\",\"wi_head_pulled\":%s,\"wall_ms\":%.2f}\n",
+               (long long)fsz, actual, wi_pulled ? "true" : "false", ms);
         return 0;
     }
 

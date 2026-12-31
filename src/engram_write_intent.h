@@ -116,7 +116,7 @@ static inline int engram_wi_borderline_cue(const char *low, size_t llen) {
         "maybe we should ", "maybe try ", "maybe use ", "maybe switch ", "maybe keep ",
         "maybe set ", "maybe bump ", "maybe lower ", "maybe move ", "maybe change ",
         "i think we usually ", "i think we prefer ", "i think we should ", "i think it's ",
-        "probably should ", "probably use ", "probably switch ", "probably keep ",
+        "probably should ", "probably use ", "probably switch ", "probably keep ", "probably worth ",
         "we might want to ", "might be better to ", "might switch to ", "might standardize on ",
         "perhaps we should ", "perhaps use ", "considering switching ", "thinking about switching ",
         "should probably ", "could probably use ", "tend to prefer ", "usually prefer ",

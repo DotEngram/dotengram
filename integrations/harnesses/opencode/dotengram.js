@@ -66,11 +66,13 @@ function extractLastUserText(messages) {
   return "";
 }
 
-function tryAutoCapture(cart, prompt, env) {
+function tryAutoCapture(cart, prompt, env, neuralConfirmed = false) {
   const jsonl = join(dirname(cart), basename(cart) === "me.engram" ? "me.jsonl" : "blocks.jsonl");
+  const args = ["capture-hook", "--jsonl", jsonl, "--cart", cart];
+  if (neuralConfirmed) args.push("--neural-confirmed");
   const proc = spawnSync(
     ENGRAM_BIN,
-    ["capture-hook", "--jsonl", jsonl, "--cart", cart],
+    args,
     {
       input: JSON.stringify({ user_message: prompt }),
       encoding: "utf8",
@@ -126,6 +128,7 @@ function enrichPrompt(prompt, cwd) {
   const badges = Array.isArray(res.conflict_badges) ? res.conflict_badges : [];
   const wiScore = Number(res.write_intent_score || 0);
   const wiNudge = Boolean(res.write_intent_nudge);
+  const wiUsedHead = Boolean(res.write_intent_used_head);
   let wallMs = Number(res.wall_ms || 0);
   const toks = Number(res.total_tokens || 0);
 
@@ -133,7 +136,7 @@ function enrichPrompt(prompt, cwd) {
   let savedKey = "";
   let nudgeText = "";
   if (wiScore >= 0.8 && autoSave && clean.length <= 600) {
-    const cap = tryAutoCapture(cart, clean, env);
+    const cap = tryAutoCapture(cart, clean, env, wiUsedHead);
     if (cap && cap.captured && !cap.blocked_sec) {
       savedKey = String(cap.key || "memory");
       wallMs += Number(cap.wall_ms || 0);

@@ -2246,20 +2246,21 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "capture-hook") == 0) {
         const char *jsonl_p = NULL, *cart_p = NULL, *pending_p = NULL;
-        int dry_run = 0, stage_mode = 0;
+        int dry_run = 0, stage_mode = 0, neural_confirmed = 0;
         for (int i = 2; i < argc; ++i) {
             if (strcmp(argv[i], "--jsonl") == 0 && i + 1 < argc) jsonl_p = argv[++i];
             else if (strcmp(argv[i], "--cart") == 0 && i + 1 < argc) cart_p = argv[++i];
             else if (strcmp(argv[i], "--pending") == 0 && i + 1 < argc) { pending_p = argv[++i]; stage_mode = 1; }
             else if (strcmp(argv[i], "--stage") == 0) stage_mode = 1;
             else if (strcmp(argv[i], "--dry-run") == 0) dry_run = 1;
+            else if (strcmp(argv[i], "--neural-confirmed") == 0) neural_confirmed = 1;
             else if (!jsonl_p && argv[i][0] != '-') jsonl_p = argv[i];
         }
         if (!jsonl_p && !dry_run && !pending_p) {
-            fprintf(stderr, "Usage: %s capture-hook --jsonl <blocks.jsonl> [--cart <project.engram>] [--stage] [--pending <pending.jsonl>] [--dry-run]\n", argv[0]);
+            fprintf(stderr, "Usage: %s capture-hook --jsonl <blocks.jsonl> [--cart <project.engram>] [--stage] [--pending <pending.jsonl>] [--neural-confirmed] [--dry-run]\n", argv[0]);
             return 1;
         }
-        return cmd_capture_hook_cli(jsonl_p, cart_p, dry_run, stage_mode, pending_p);
+        return cmd_capture_hook_cli(jsonl_p, cart_p, dry_run, stage_mode, pending_p, neural_confirmed);
     }
     if (strcmp(argv[1], "pending") == 0) {
         const char *pending_p = (argc >= 3) ? argv[2] : ".engram/pending.jsonl";
@@ -2414,7 +2415,7 @@ int main(int argc, char **argv) {
             if (!use_cart || !prompt_s) { print_usage(argv[0]); return 1; }
             return cmd_enrich_adaptive_cli(use_cart, org_p, org_pk, prompt_s, dir_s, br_s, as_of_s, scope_s,
                                            hops_mode, max_hops, max_tokens, top_k_mode, elbow_ratio, wi_enabled,
-                                           w_p, neural_always);
+                                           wi_head_p, w_p, neural_always);
         }
         if (org_p) {
             const char *use_repo = repo_p ? repo_p : cart_p;

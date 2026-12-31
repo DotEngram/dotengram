@@ -1825,7 +1825,26 @@ ENGRAM_API int engram_enrich_with_model(
                         w_ev = (w_sc[0] - 0.78f * mu) + (top_ehc >= 2 ? 0.12f : 0.0f) + (is_q ? 0.06f : 0.0f);
                     }
                 } else if (wn > 0) {
-                    w_ev = w_sc[0];
+                    int is_egb2_t = (model_handle->bm.hdr.magic == MAGIC_BERT_EGB2) ? 1 : 0;
+                    float tiny_c_floor = is_egb2_t ? (has_qm ? 0.610f : 0.660f)
+                                                   : (has_qm ? 0.650f : 0.710f);
+                    int top_ehc_t = 0, top_cid_t = 0;
+                    uint16_t top_mel_t = 0u;
+                    float top_lb_t = 0.0f;
+                    for (int k = 0; k < n_lex; ++k) {
+                        if (lex_ids[k] == w_ids[0]) {
+                            top_lb_t = lex_sc[k]; top_ehc_t = lex_m[k].hit_cnt;
+                            top_cid_t = lex_m[k].has_cid; top_mel_t = lex_m[k].max_elen;
+                            break;
+                        }
+                    }
+                    int sss_t = (!top_cid_t && !has_qm && top_ehc_t == 1 && top_mel_t <= 5u);
+                    if (((top_ehc_t == 0 && top_lb_t <= 0.0f) || sss_t) && w_cos[0] < tiny_c_floor) {
+                        wn = 0;
+                        w_abstained = 1;
+                    } else {
+                        w_ev = w_sc[0];
+                    }
                 }
             }
         }

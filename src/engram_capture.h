@@ -398,7 +398,9 @@ static inline int engram_capture_is_terse_correction(const char *low, size_t lle
 }
 
 /* Internal zero-duplicate-sanitize classifier when caller ALREADY passed `engram_sec_sanitize_text` */
-static inline EngramCaptureDecision engram_capture_evaluate_sanitized(const char *clean_msg, size_t clen) {
+static inline EngramCaptureDecision engram_capture_evaluate_sanitized_ex(
+    const char *clean_msg, size_t clen, int neural_confirmed
+) {
     EngramCaptureDecision d;
     memset(&d, 0, sizeof(d));
     d.reason = "not_a_standing_rule";
@@ -516,6 +518,9 @@ static inline EngramCaptureDecision engram_capture_evaluate_sanitized(const char
     if (!hit_cue && engram_capture_is_terse_correction(low, llen)) {
         hit_cue = "terse_correction";
     }
+    if (!hit_cue && neural_confirmed) {
+        hit_cue = "neural_confirmed";
+    }
     if (!hit_cue) {
         d.reason = "no_standing_rule_cue";
         return d;
@@ -531,13 +536,19 @@ static inline EngramCaptureDecision engram_capture_evaluate_sanitized(const char
     }
 
     d.should_capture = 1;
-    d.reason = "captured_standing_rule";
+    d.reason = neural_confirmed && strcmp(hit_cue, "neural_confirmed") == 0
+                   ? "captured_neural_intent"
+                   : "captured_standing_rule";
     d.matched_cue = hit_cue;
     engram_capture_derive_key(d.clean_text, copy_n, d.derived_key, sizeof(d.derived_key));
     return d;
 }
 
-static inline EngramCaptureDecision engram_capture_evaluate(const char *raw_msg) {
+static inline EngramCaptureDecision engram_capture_evaluate_sanitized(const char *clean_msg, size_t clen) {
+    return engram_capture_evaluate_sanitized_ex(clean_msg, clen, 0);
+}
+
+static inline EngramCaptureDecision engram_capture_evaluate_ex(const char *raw_msg, int neural_confirmed) {
     EngramCaptureDecision d;
     memset(&d, 0, sizeof(d));
     d.reason = "not_a_standing_rule";
@@ -560,7 +571,11 @@ static inline EngramCaptureDecision engram_capture_evaluate(const char *raw_msg)
         d.clean_text[0] = '\0';
         return d;
     }
-    return engram_capture_evaluate_sanitized(clean_tmp, clen);
+    return engram_capture_evaluate_sanitized_ex(clean_tmp, clen, neural_confirmed);
+}
+
+static inline EngramCaptureDecision engram_capture_evaluate(const char *raw_msg) {
+    return engram_capture_evaluate_ex(raw_msg, 0);
 }
 
 #endif /* ENGRAM_CAPTURE_H */
