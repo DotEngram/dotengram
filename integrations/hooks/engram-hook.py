@@ -113,21 +113,28 @@ def main() -> None:
         print("{}")
         return
 
+    visible = os.environ.get("ENGRAM_VISIBLE", "1") != "0"
+    noun = "memory" if len(blocks) == 1 else "memories"
+    badge_line = f"● DotEngram · recalled {len(blocks)} {noun} ({wall_ms:.2f} ms, {toks} tok)"
+
     lines = ["[DotEngram Memory]"]
     for i, b in enumerate(blocks):
         badge = badges[i] if i < len(badges) and badges[i] else ""
         lines.append(f"- {badge + ' ' if badge else ''}{b}")
     if nudge:
         lines.append(f"[Memory Nudge] {nudge}")
+    if visible and blocks:
+        lines.append(
+            f"[Visibility: If you used any memory above, end your final reply with a blank line followed by this exact muted status line: `*{badge_line}*`]"
+        )
     ctx = "\n".join(lines)
 
-    visible = os.environ.get("ENGRAM_VISIBLE", "1") != "0"
     if event == "PreInvocation":
         sys_msg_obj = {"systemMessage": ctx}
         if visible:
             preview = blocks[0][:90].replace("\n", " ") + ("…" if len(blocks[0]) > 90 else "") if blocks else "memory nudge"
             sys_msg_obj["metadata"] = {
-                "user_markdown": f"> **● DotEngram** recalled `{len(blocks)}` memory in `{wall_ms:.2f} ms` (`{toks}` tok) — _{preview}_"
+                "user_markdown": f"> **{badge_line}** — _{preview}_"
             }
         out = {"injectSteps": [{"systemMessage": sys_msg_obj}]}
     else:
@@ -138,7 +145,7 @@ def main() -> None:
             }
         }
         if visible:
-            out["systemMessage"] = f"● DotEngram recalled {len(blocks)} memory ({wall_ms:.2f} ms, {toks} tok)"
+            out["systemMessage"] = badge_line
     print(json.dumps(out, ensure_ascii=False))
 
 
