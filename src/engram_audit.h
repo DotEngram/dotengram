@@ -446,9 +446,16 @@ static inline size_t aud_buf_append_json_str(char *dst, size_t pos, size_t cap, 
 }
 
 static inline size_t aud_buf_append_lit(char *dst, size_t pos, size_t cap, const char *lit) {
+    if (!dst || cap == 0u) return 0u;
+    if (pos + 1u >= cap) {
+        dst[cap - 1u] = '\0';
+        return cap - 1u;
+    }
+    size_t rem = cap - pos - 1u;
     size_t n = strlen(lit);
-    if (pos + n >= cap) n = (cap > pos + 1u) ? (cap - pos - 1u) : 0u;
-    if (n > 0u) { memcpy(dst + pos, lit, n); pos += n; }
+    if (n > rem) n = rem;
+    for (size_t i = 0; i < n; ++i) dst[pos + i] = lit[i];
+    pos += n;
     dst[pos] = '\0';
     return pos;
 }

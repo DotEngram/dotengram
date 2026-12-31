@@ -4556,7 +4556,8 @@ static int cmd_export_cli(
     }
 
     if (out_len > 0u && out_buf) {
-        (void)fwrite(out_buf, 1u, out_len, stdout);
+        size_t _fw = fwrite(out_buf, 1u, out_len, stdout);
+        (void)_fw;
     }
     free(out_buf);
     if (rep.quarantined_count > 0u) {

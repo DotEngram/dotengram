@@ -171,7 +171,8 @@ static inline int engram_usage_record_hit(
             sl.rule_hash64 = rule_hash64;
             sl.use_count += add_count;
             if (now_epoch > sl.last_used_epoch) sl.last_used_epoch = now_epoch;
-            (void)pwrite(fd, &sl, sizeof(sl), off);
+            ssize_t _wr = pwrite(fd, &sl, sizeof(sl), off);
+            (void)_wr;
             close(fd);
             return 1;
         }
@@ -202,7 +203,8 @@ static inline int engram_usage_record_hit(
             sl.use_count += add_count;
             if (now_epoch > sl.last_used_epoch) sl.last_used_epoch = now_epoch;
             engram_os_fseek64(f, off, SEEK_SET);
-            (void)fwrite(&sl, 1u, sizeof(sl), f);
+            size_t _fw = fwrite(&sl, 1u, sizeof(sl), f);
+            (void)_fw;
             fclose(f);
             return 1;
         }
@@ -281,7 +283,8 @@ static inline int engram_usage_record_hit_handle(
             sl.rule_hash64 = rule_hash64;
             sl.use_count += add_count;
             if (now_epoch > sl.last_used_epoch) sl.last_used_epoch = now_epoch;
-            (void)pwrite(h->fd, &sl, sizeof(sl), off);
+            ssize_t _wr = pwrite(h->fd, &sl, sizeof(sl), off);
+            (void)_wr;
             return 1;
         }
         idx = (idx + 1u) & mask;
@@ -299,7 +302,8 @@ static inline int engram_usage_record_hit_handle(
             sl.use_count += add_count;
             if (now_epoch > sl.last_used_epoch) sl.last_used_epoch = now_epoch;
             engram_os_fseek64(h->fp, off, SEEK_SET);
-            (void)fwrite(&sl, 1u, sizeof(sl), h->fp);
+            size_t _fw = fwrite(&sl, 1u, sizeof(sl), h->fp);
+            (void)_fw;
             return 1;
         }
         idx = (idx + 1u) & mask;
