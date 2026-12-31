@@ -23,7 +23,7 @@ engram setup
 ## Privacy & Transparency (No Black Boxes)
 
 - **100% local, zero telemetry:** No cloud account, no analytics, no background daemon, no prompt logging, and zero network calls during recall.
-- **Always visible by default:** Whenever DotEngram injects memory, it displays a subtle 1-line status footer (`● DotEngram · recalled 1 memory (2.97 ms, 24 tok)`) so nothing ever happens silently behind your back. Prefer silent mode? Set `ENGRAM_VISIBLE=0`.
+- **Always visible by default:** Whenever DotEngram recalls, saves, updates, or forgets a memory, it displays a subtle 1-line status footer (`● DotEngram · recalled 1 memory (2.97 ms, 24 tok)` / `updated 1 memory (key v1 → v2)` / `forgot 1 memory (key)`). Control verbosity anytime with `ENGRAM_DISPLAY=none|compact|expanded` (default: `compact`).
 - **Safe on untrusted files:** Every recalled block passes local prompt-injection filtering, and you can X-ray any teammate's `.engram` file with `engram inspect team.engram` (zero disk writes) before using it.
 
 ---

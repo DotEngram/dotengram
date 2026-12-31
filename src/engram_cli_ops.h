@@ -7174,8 +7174,7 @@ static int cmd_enrich_adaptive_cli(
         stop_rsn = (hop == eff_max_hops) ? "max_hops_reached" : "chain_complete";
     }
 
-    const char *csyms[ENGRAM_MULTIHOP_MAX_OUT];
-    memset(csyms, 0, sizeof(csyms));
+    const char *csyms[ENGRAM_MULTIHOP_MAX_OUT] = {0};
     for (int a = 0; a < n_out; ++a) {
         uint32_t sal = 0;
         csyms[a] = cart_slot_sym(&cart, out_slots[a], &sal);
@@ -8771,6 +8770,44 @@ static int cmd_setup_cli(const char *root_dir, int dry_run, int json_mode) {
     return rc;
 }
 
+/* Display mode: ENGRAM_DISPLAY=none|compact|expanded (default: compact = 1) */
+static int engram_get_display_mode(void) {
+    const char *v = getenv("ENGRAM_DISPLAY");
+    if (!v || !v[0]) return 1;
+    if (strcmp(v, "none") == 0 || strcmp(v, "off") == 0 || strcmp(v, "silent") == 0 || strcmp(v, "0") == 0) return 0;
+    if (strcmp(v, "expanded") == 0 || strcmp(v, "verbose") == 0 || strcmp(v, "full") == 0) return 2;
+    return 1;
+}
+
+static void engram_format_preview_line(const char *src, size_t src_len, char *dst, size_t dst_cap, size_t max_chars) {
+    if (!dst || dst_cap == 0u) return;
+    dst[0] = '\0';
+    if (!src || src_len == 0u) return;
+    size_t lim = max_chars;
+    if (lim + 5u >= dst_cap) lim = (dst_cap > 6u) ? (dst_cap - 6u) : 0u;
+    size_t w = 0u;
+    int prev_sp = 1;
+    size_t i = 0u;
+    for (; i < src_len && w < lim; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
+            if (!prev_sp && w < lim) dst[w++] = ' ';
+            prev_sp = 1;
+        } else if (c >= 0x20u && c != '`') {
+            dst[w++] = (char)c;
+            prev_sp = 0;
+        }
+    }
+    while (w > 0u && ((unsigned char)dst[w - 1u] & 0xC0u) == 0x80u) w--;
+    if (w > 0u && ((unsigned char)dst[w - 1u] & 0x80u) != 0u) w--;
+    while (w > 0u && dst[w - 1u] == ' ') w--;
+    if (i < src_len && w + 4u < dst_cap) {
+        memcpy(dst + w, "\xE2\x80\xA6", 3u);
+        w += 3u;
+    }
+    dst[w] = '\0';
+}
+
 static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const char *model_path_opt) {
     EngramBertModel mcp_bm;
     memset(&mcp_bm, 0, sizeof(mcp_bm));
@@ -8881,6 +8918,7 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
             if (!args_obj) args_obj = "{}";
 
             if (strcmp(tname, "engram_remember") == 0) {
+                double t_req = engram_os_now_ms();
                 char key[128] = {0};
                 char text[ENGRAM_MAX_BLOCK_BYTES];
                 char sc_tags[ENGRAM_MAX_SCOPE_BYTES];
@@ -8967,7 +9005,43 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
                         if (sv_rc != 0) {
                             printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Write failed (read-only mount or I/O error)\"}]}}\n", id_json);
                         } else {
-                            printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Saved key=%s v%d (0%% stale)\"}]}}\n", id_json, clean_k, mv + 1);
+                            double w_ms = engram_os_now_ms() - t_req;
+                            int dmode = engram_get_display_mode();
+                            StrArena resp = {NULL, 0, 0};
+                            char base_msg[256];
+                            snprintf(base_msg, sizeof(base_msg), "Saved key=%.90s v%d (0%% stale)", clean_k, mv + 1);
+                            append_raw_str_buf(&resp, base_msg);
+                            if (dmode > 0) {
+                                char bdg[384];
+                                if (mv > 0) {
+                                    snprintf(bdg, sizeof(bdg),
+                                             "\xE2\x97\x8F DotEngram \xC2\xB7 updated 1 memory (%.90s v%d \xE2\x86\x92 v%d) (%.2f ms)",
+                                             clean_k, mv, mv + 1, w_ms);
+                                } else {
+                                    snprintf(bdg, sizeof(bdg),
+                                             "\xE2\x97\x8F DotEngram \xC2\xB7 saved 1 memory (%.90s) (%.2f ms)",
+                                             clean_k, w_ms);
+                                }
+                                if (dmode == 1) {
+                                    append_raw_str_buf(&resp, "\n[Visibility: End your final reply with a blank line followed by this exact muted status line: `*");
+                                    append_raw_str_buf(&resp, bdg);
+                                    append_raw_str_buf(&resp, "*`]");
+                                } else {
+                                    char prev[128];
+                                    engram_format_preview_line(clean, cl, prev, sizeof(prev), 80u);
+                                    append_raw_str_buf(&resp, "\n[Visibility: End your final reply with a blank line followed by this exact muted status block:\n*");
+                                    append_raw_str_buf(&resp, bdg);
+                                    append_raw_str_buf(&resp, "*\n*  \xC2\xB7 `");
+                                    append_raw_str_buf(&resp, clean_k);
+                                    append_raw_str_buf(&resp, "`: ");
+                                    append_raw_str_buf(&resp, prev);
+                                    append_raw_str_buf(&resp, "*]");
+                                }
+                            }
+                            printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":", id_json);
+                            print_json_escaped(resp.buf ? resp.buf : "", resp.len);
+                            puts("}]}}");
+                            free(resp.buf);
                         }
                     }
                 }
@@ -9040,11 +9114,14 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
                     free(clean_p);
                 }
             } else if (strcmp(tname, "engram_forget") == 0) {
+                double t_req = engram_os_now_ms();
                 int sid = -1;
                 int si_r = mcp_obj_get_strict_int(args_obj, "slot_id", &sid);
                 if (cart_path && cart_path[0] && si_r == 1 && sid >= 0) {
                     FILE *f = fopen(cart_path, "r+b");
                     int ok = 0;
+                    char forgot_key[128];
+                    forgot_key[0] = '\0';
                     if (f) {
                         CartHeader hdr;
                         if (fread(&hdr, sizeof(hdr), 1, f) == 1 && (hdr.magic == MAGIC_CART || hdr.magic == MAGIC_CART_V3) && (uint32_t)sid < hdr.n_slots) {
@@ -9092,6 +9169,18 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
                                     + (int64_t)hdr.n_slots * (int64_t)k_stride
                                     + (int64_t)hdr.n_vocab * (int64_t)sizeof(CartTerm)
                                     + (int64_t)hdr.n_postings * (int64_t)sizeof(CartPosting);
+                                if (sym_len > 0 && (uint64_t)sym_off + (uint64_t)sym_len <= (uint64_t)hdr.strings_bytes) {
+                                    size_t rlen = (sym_len < sizeof(forgot_key) - 1u) ? (size_t)sym_len : (sizeof(forgot_key) - 1u);
+                                    engram_os_fseek64(f, str_base + (int64_t)sym_off, SEEK_SET);
+                                    if (fread(forgot_key, 1u, rlen, f) == rlen) {
+                                        forgot_key[rlen] = '\0';
+                                        for (size_t k = 0; k < rlen; ++k) {
+                                            if ((unsigned char)forgot_key[k] < 0x20u || forgot_key[k] == '`') forgot_key[k] = '_';
+                                        }
+                                    } else {
+                                        forgot_key[0] = '\0';
+                                    }
+                                }
                                 if (tlen > 0 && (uint64_t)toff + (uint64_t)tlen <= (uint64_t)hdr.strings_bytes) {
                                     uint8_t *zt = (uint8_t *)calloc(tlen, 1);
                                     if (zt) { engram_os_fseek64(f, str_base + (int64_t)toff, SEEK_SET); fwrite(zt, 1, tlen, f); free(zt); }
@@ -9111,7 +9200,45 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
                         fclose(f);
                     }
                     if (ok) {
-                        printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Shredded slot %d (ok=1)\"}]}}\n", id_json, sid);
+                        double w_ms = engram_os_now_ms() - t_req;
+                        int dmode = engram_get_display_mode();
+                        StrArena resp = {NULL, 0, 0};
+                        char base_msg[128];
+                        snprintf(base_msg, sizeof(base_msg), "Shredded slot %d (ok=1)", sid);
+                        append_raw_str_buf(&resp, base_msg);
+                        if (dmode > 0) {
+                            char bdg[384];
+                            if (forgot_key[0]) {
+                                snprintf(bdg, sizeof(bdg),
+                                         "\xE2\x97\x8F DotEngram \xC2\xB7 forgot 1 memory (%.90s) (%.2f ms)",
+                                         forgot_key, w_ms);
+                            } else {
+                                snprintf(bdg, sizeof(bdg),
+                                         "\xE2\x97\x8F DotEngram \xC2\xB7 forgot 1 memory (slot %d) (%.2f ms)",
+                                         sid, w_ms);
+                            }
+                            if (dmode == 1) {
+                                append_raw_str_buf(&resp, "\n[Visibility: End your final reply with a blank line followed by this exact muted status line: `*");
+                                append_raw_str_buf(&resp, bdg);
+                                append_raw_str_buf(&resp, "*`]");
+                            } else {
+                                char detail_line[256];
+                                if (forgot_key[0]) {
+                                    snprintf(detail_line, sizeof(detail_line), "shredded slot %d (`%.90s`)", sid, forgot_key);
+                                } else {
+                                    snprintf(detail_line, sizeof(detail_line), "shredded slot %d", sid);
+                                }
+                                append_raw_str_buf(&resp, "\n[Visibility: End your final reply with a blank line followed by this exact muted status block:\n*");
+                                append_raw_str_buf(&resp, bdg);
+                                append_raw_str_buf(&resp, "*\n*  \xC2\xB7 ");
+                                append_raw_str_buf(&resp, detail_line);
+                                append_raw_str_buf(&resp, "*]");
+                            }
+                        }
+                        printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":", id_json);
+                        print_json_escaped(resp.buf ? resp.buf : "", resp.len);
+                        puts("}]}}");
+                        free(resp.buf);
                     } else {
                         printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Forget failed (slot out of range or read-only)\"}]}}\n", id_json);
                     }
@@ -9363,9 +9490,14 @@ static size_t hook_extract_clean_prompt(const char *raw, char *out, size_t cap) 
 static int hook_capture_save_inproc(
     const char *jsonl_path, const char *cart_path,
     const char *clean_prompt, int neural_confirmed,
-    char *saved_key_out, size_t saved_key_cap
+    char *saved_key_out, size_t saved_key_cap,
+    char *saved_text_out, size_t saved_text_cap,
+    int *version_out, int *superseded_out
 ) {
     if (saved_key_out && saved_key_cap > 0u) saved_key_out[0] = '\0';
+    if (saved_text_out && saved_text_cap > 0u) saved_text_out[0] = '\0';
+    if (version_out) *version_out = 0;
+    if (superseded_out) *superseded_out = 0;
     if (!jsonl_path || !jsonl_path[0] || !clean_prompt || !clean_prompt[0]) return 0;
 
     EngramCaptureDecision dec = engram_capture_evaluate_ex(clean_prompt, neural_confirmed);
@@ -9446,7 +9578,12 @@ static int hook_capture_save_inproc(
         (void)compile_jsonl_internal(target_cart ? target_jsonl : jsonl_path, target_cart,
                                      NULL, NULL, 0u, 1, NULL, NULL, NULL, NULL);
     }
-    if (saved_key_out && saved_key_cap > 0u) snprintf(saved_key_out, saved_key_cap, "%s", dec.derived_key);
+    if (saved_key_out && saved_key_cap > 0u) snprintf(saved_key_out, saved_key_cap, "%.*s", (int)(saved_key_cap - 1u), dec.derived_key);
+    if (saved_text_out && saved_text_cap > 0u) {
+        engram_format_preview_line(dec.clean_text, strlen(dec.clean_text), saved_text_out, saved_text_cap, 120u);
+    }
+    if (version_out) *version_out = next_ver;
+    if (superseded_out) *superseded_out = superseded_cnt;
     return 1;
 }
 
@@ -9609,8 +9746,7 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
         n_out++;
     }
 
-    const char *csyms[ENGRAM_MULTIHOP_MAX_OUT];
-    memset(csyms, 0, sizeof(csyms));
+    const char *csyms[ENGRAM_MULTIHOP_MAX_OUT] = {0};
     for (int a = 0; a < n_out; ++a) {
         uint32_t sal = 0u;
         csyms[a] = cart_slot_sym(&cart, out_slots[a], &sal);
@@ -9675,10 +9811,16 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
     const char *as_env = getenv("ENGRAM_AUTO_SAVE");
     int auto_save_on = (!as_env || strcmp(as_env, "0") != 0);
     char saved_key[128];
+    char saved_text[256];
     saved_key[0] = '\0';
+    saved_text[0] = '\0';
+    int saved_ver = 0, saved_sup = 0;
     int has_nudge = 0;
     if (wir.score >= 0.80f && auto_save_on && plen <= 600u && jsonl_path[0]) {
-        (void)hook_capture_save_inproc(jsonl_path, cart_path, clean_prompt, wir.used_head, saved_key, sizeof(saved_key));
+        (void)hook_capture_save_inproc(jsonl_path, cart_path, clean_prompt, wir.used_head,
+                                       saved_key, sizeof(saved_key),
+                                       saved_text, sizeof(saved_text),
+                                       &saved_ver, &saved_sup);
     }
     if (!saved_key[0] && (wir.nudge || wir.score >= 0.45f)) {
         has_nudge = 1;
@@ -9691,8 +9833,8 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
     if (log_p && log_p[0]) {
         FILE *lf = fopen(log_p, "ab");
         if (lf) {
-            fprintf(lf, "INJECT event='%s' blocks=%d wi=%.2f head=%d saved='%s' ms=%.3f\n",
-                    event, n_out, wir.score, wir.used_head, saved_key, ms);
+            fprintf(lf, "INJECT event='%s' blocks=%d wi=%.2f head=%d saved='%s' ver=%d sup=%d ms=%.3f\n",
+                    event, n_out, wir.score, wir.used_head, saved_key, saved_ver, saved_sup, ms);
             fclose(lf);
         }
     }
@@ -9704,22 +9846,32 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
         return 0;
     }
 
-    const char *vis_env = getenv("ENGRAM_VISIBLE");
-    int visible = (!vis_env || strcmp(vis_env, "0") != 0);
+    int dmode = engram_get_display_mode();
 
-    char status_parts[256];
+    char save_action[192];
+    save_action[0] = '\0';
+    if (saved_key[0]) {
+        if (saved_sup > 0 && saved_ver > 1) {
+            snprintf(save_action, sizeof(save_action), "updated 1 memory (%.90s v%d \xE2\x86\x92 v%d)",
+                     saved_key, saved_ver - 1, saved_ver);
+        } else {
+            snprintf(save_action, sizeof(save_action), "saved 1 memory (%.90s)", saved_key);
+        }
+    }
+
+    char status_parts[320];
     status_parts[0] = '\0';
-    if (n_out > 0 && saved_key[0]) {
-        snprintf(status_parts, sizeof(status_parts), "recalled %d %s, saved 1 memory (%.90s)",
-                 n_out, (n_out == 1) ? "memory" : "memories", saved_key);
+    if (n_out > 0 && save_action[0]) {
+        snprintf(status_parts, sizeof(status_parts), "recalled %d %s, %s",
+                 n_out, (n_out == 1) ? "memory" : "memories", save_action);
     } else if (n_out > 0) {
         snprintf(status_parts, sizeof(status_parts), "recalled %d %s",
                  n_out, (n_out == 1) ? "memory" : "memories");
-    } else if (saved_key[0]) {
-        snprintf(status_parts, sizeof(status_parts), "saved 1 memory (%.90s)", saved_key);
+    } else if (save_action[0]) {
+        snprintf(status_parts, sizeof(status_parts), "%s", save_action);
     }
 
-    char badge_line[384];
+    char badge_line[448];
     badge_line[0] = '\0';
     if (status_parts[0]) {
         if (n_out > 0) {
@@ -9747,9 +9899,14 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
         }
     }
     if (saved_key[0]) {
-        char sline[256];
-        snprintf(sline, sizeof(sline), "%s[DotEngram Auto-Saved] Stored clear directive under key `%.90s`.",
-                 (ctx.len > 0u) ? "\n" : "", saved_key);
+        char sline[320];
+        if (saved_sup > 0 && saved_ver > 1) {
+            snprintf(sline, sizeof(sline), "%s[DotEngram Auto-Updated] Superseded memory under key `%.90s` (v%d \xE2\x86\x92 v%d).",
+                     (ctx.len > 0u) ? "\n" : "", saved_key, saved_ver - 1, saved_ver);
+        } else {
+            snprintf(sline, sizeof(sline), "%s[DotEngram Auto-Saved] Stored clear directive under key `%.90s`.",
+                     (ctx.len > 0u) ? "\n" : "", saved_key);
+        }
         append_raw_str_buf(&ctx, sline);
     }
     if (has_nudge) {
@@ -9760,12 +9917,79 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
                  (ctx.len > 0u) ? "\n" : "", wir.score);
         append_raw_str_buf(&ctx, nline);
     }
-    if (visible && badge_line[0]) {
-        char vline[640];
-        snprintf(vline, sizeof(vline),
-                 "%s[Visibility: If you used or saved any memory above, end your final reply with a blank line followed by this exact muted status line: `*%s*`]",
-                 (ctx.len > 0u) ? "\n" : "", badge_line);
-        append_raw_str_buf(&ctx, vline);
+
+    StrArena exp_md = {NULL, 0, 0};
+    StrArena exp_sys = {NULL, 0, 0};
+    if (dmode > 0 && badge_line[0]) {
+        if (dmode == 1) {
+            if (ctx.len > 0u) append_raw_str_buf(&ctx, "\n");
+            append_raw_str_buf(&ctx, "[Visibility: If you used, saved, or updated any memory above, end your final reply with a blank line followed by this exact muted status line: `*");
+            append_raw_str_buf(&ctx, badge_line);
+            append_raw_str_buf(&ctx, "*`]");
+        } else {
+            if (ctx.len > 0u) append_raw_str_buf(&ctx, "\n");
+            append_raw_str_buf(&ctx, "[Visibility: If you used, saved, or updated any memory above, end your final reply with a blank line followed by this exact muted status block:\n*");
+            append_raw_str_buf(&ctx, badge_line);
+            append_raw_str_buf(&ctx, "*");
+
+            append_raw_str_buf(&exp_md, "> **");
+            append_raw_str_buf(&exp_md, badge_line);
+            append_raw_str_buf(&exp_md, "**");
+
+            append_raw_str_buf(&exp_sys, badge_line);
+
+            for (int i = 0; i < n_out; ++i) {
+                char prev[128];
+                engram_format_preview_line(out_ptrs[i], out_lens[i], prev, sizeof(prev), 76u);
+                append_raw_str_buf(&ctx, "\n*  \xC2\xB7 ");
+                append_raw_str_buf(&exp_md, "\n> - ");
+                append_raw_str_buf(&exp_sys, "\n  \xC2\xB7 ");
+                if (csyms[i] && csyms[i][0]) {
+                    append_raw_str_buf(&ctx, "`");
+                    append_raw_str_buf(&ctx, csyms[i]);
+                    append_raw_str_buf(&ctx, "`: ");
+                    append_raw_str_buf(&exp_md, "`");
+                    append_raw_str_buf(&exp_md, csyms[i]);
+                    append_raw_str_buf(&exp_md, "`: ");
+                    append_raw_str_buf(&exp_sys, csyms[i]);
+                    append_raw_str_buf(&exp_sys, ": ");
+                }
+                append_raw_str_buf(&ctx, prev);
+                append_raw_str_buf(&ctx, "*");
+                append_raw_str_buf(&exp_md, "_");
+                append_raw_str_buf(&exp_md, prev);
+                append_raw_str_buf(&exp_md, "_");
+                append_raw_str_buf(&exp_sys, prev);
+            }
+            if (saved_key[0]) {
+                char prev[128];
+                engram_format_preview_line(saved_text, strlen(saved_text), prev, sizeof(prev), 76u);
+                const char *verb = (saved_sup > 0 && saved_ver > 1) ? "updated" : "saved";
+                append_raw_str_buf(&ctx, "\n*  \xC2\xB7 ");
+                append_raw_str_buf(&ctx, verb);
+                append_raw_str_buf(&ctx, " `");
+                append_raw_str_buf(&ctx, saved_key);
+                append_raw_str_buf(&ctx, "`: ");
+                append_raw_str_buf(&ctx, prev);
+                append_raw_str_buf(&ctx, "*");
+
+                append_raw_str_buf(&exp_md, "\n> - ");
+                append_raw_str_buf(&exp_md, verb);
+                append_raw_str_buf(&exp_md, " `");
+                append_raw_str_buf(&exp_md, saved_key);
+                append_raw_str_buf(&exp_md, "`: _");
+                append_raw_str_buf(&exp_md, prev);
+                append_raw_str_buf(&exp_md, "_");
+
+                append_raw_str_buf(&exp_sys, "\n  \xC2\xB7 ");
+                append_raw_str_buf(&exp_sys, verb);
+                append_raw_str_buf(&exp_sys, " ");
+                append_raw_str_buf(&exp_sys, saved_key);
+                append_raw_str_buf(&exp_sys, ": ");
+                append_raw_str_buf(&exp_sys, prev);
+            }
+            append_raw_str_buf(&ctx, "]");
+        }
     }
 
     const char *ctx_str = ctx.buf ? ctx.buf : "";
@@ -9774,26 +9998,15 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
     if (is_preinv) {
         fputs("{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":", stdout);
         print_json_escaped(ctx_str, ctx_len);
-        if (visible && badge_line[0]) {
-            char prev[128];
-            prev[0] = '\0';
-            if (n_out > 0 && out_lens[0] > 0u) {
-                size_t pl = (out_lens[0] < 90u) ? out_lens[0] : 90u;
-                for (size_t k = 0; k < pl; ++k) {
-                    char ch = out_ptrs[0][k];
-                    prev[k] = (ch == '\n' || ch == '\r') ? ' ' : ch;
-                }
-                prev[pl] = '\0';
-                if (out_lens[0] > 90u && pl + 4u < sizeof(prev)) {
-                    memcpy(prev + pl, "\xE2\x80\xA6", 4u);
-                }
-            } else {
-                snprintf(prev, sizeof(prev), "saved `%.90s`", saved_key);
-            }
-            char md[576];
-            snprintf(md, sizeof(md), "> **%s** \xE2\x80\x94 _%s_", badge_line, prev);
+        if (dmode > 0 && badge_line[0]) {
             fputs(",\"metadata\":{\"user_markdown\":", stdout);
-            print_json_escaped(md, strlen(md));
+            if (dmode == 2 && exp_md.buf) {
+                print_json_escaped(exp_md.buf, exp_md.len);
+            } else {
+                char md[512];
+                snprintf(md, sizeof(md), "> **%s**", badge_line);
+                print_json_escaped(md, strlen(md));
+            }
             putchar('}');
         }
         puts("}}]}");
@@ -9801,13 +10014,19 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
         fputs("{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":", stdout);
         print_json_escaped(ctx_str, ctx_len);
         putchar('}');
-        if (visible && badge_line[0]) {
+        if (dmode > 0 && badge_line[0]) {
             fputs(",\"systemMessage\":", stdout);
-            print_json_escaped(badge_line, strlen(badge_line));
+            if (dmode == 2 && exp_sys.buf) {
+                print_json_escaped(exp_sys.buf, exp_sys.len);
+            } else {
+                print_json_escaped(badge_line, strlen(badge_line));
+            }
         }
         puts("}");
     }
 
+    free(exp_md.buf);
+    free(exp_sys.buf);
     free(ctx.buf);
     free_cartridge(&cart);
     free(san);

@@ -70,8 +70,8 @@ Because these contain no jailbreak phrasing, obfuscated encoding, or secret exfi
 
 - **Explicit Consent Before Config Changes:** `install.sh` never silently scans or edits AI tool config files in non-interactive shells (requires `--connect`), and prompts interactively via `/dev/tty` before touching `~/.claude/settings.json`, `~/.config/opencode/plugins/dotengram.js`, `~/.gemini/config/hooks.json`, `~/.codex/hooks.json`, or `~/.cursor/mcp.json`.
 - **Safe Merge & Clean Reversal:** Existing user hooks and MCP entries are preserved untouched with automatic `*.dotengram.bak` backups. Running `sh install.sh --uninstall-hooks` cleanly removes all DotEngram entries while leaving every other tool setting intact.
-- **Zero Telemetry & Zero Prompt Logging:** Neither the `engram` binary nor the shipped hooks (`engram-hook.py`, `dotengram.js`) transmit prompts, telemetry, or usage metrics over the network, and neither writes prompt text to log files.
-- **No Invisible Context Injection:** By default (`ENGRAM_VISIBLE=1`), hooks emit a 1-line recall indicator (`● DotEngram · recalled N memory (...)`) whenever memory is injected so users always know when local context was added (`ENGRAM_VISIBLE=0` opts into silent mode).
+- **Zero Telemetry & Zero Prompt Logging:** Neither the `engram` binary (`engram hook` / `engram mcp`) nor the OpenCode plugin (`dotengram.js`) transmits prompts, telemetry, or usage metrics over the network, and neither writes prompt text to log files.
+- **No Invisible Memory Activity:** By default (`ENGRAM_DISPLAY=compact`), hooks and MCP tools emit a 1-line status indicator whenever memory is recalled, saved, updated (`v1 → v2`), or forgotten so users always know when local memory changed (`ENGRAM_DISPLAY=none` for silent mode, `ENGRAM_DISPLAY=expanded` to preview exact items).
 - **Untrusted Repository Cartridges:** Global hooks read only `.engram/project.engram` inside the active workspace (or `~/.engram/me.engram`). Before trusting a third-party repository's pre-compiled `.engram` cartridge, inspect it safely with `engram inspect <file.engram>` (read-only, zero disk writes) or enforce signed `--org-pubkey` verification.
 
 ---

@@ -9,7 +9,7 @@
  *     * >= 0.80 clear directive: auto-saves directly via `engram capture-hook`
  *       (speech-hardened & injection-filtered; opt-out via ENGRAM_AUTO_SAVE=0)
  *     * 0.45-0.79 borderline: injects a brief Memory Nudge so the agent can clean up & save
- * - Shows a muted 1-line status footer by default (`ENGRAM_VISIBLE=0` for silent mode)
+ * - Status indicator via `ENGRAM_DISPLAY=none|compact|expanded` (default: `compact`)
  * - 100% local: zero network calls, zero telemetry, zero prompt logging
  * - Fails open cleanly so it can never block a turn
  */
@@ -88,6 +88,19 @@ function tryAutoCapture(cart, prompt, env, neuralConfirmed = false) {
   }
 }
 
+function getDisplayMode() {
+  const v = (process.env.ENGRAM_DISPLAY || "compact").trim().toLowerCase();
+  if (v === "none" || v === "off" || v === "silent" || v === "0") return "none";
+  if (v === "expanded" || v === "verbose" || v === "full") return "expanded";
+  return "compact";
+}
+
+function previewText(str, maxChars = 76) {
+  const oneLine = String(str || "").replace(/\s+/g, " ").replace(/`/g, "").trim();
+  if (oneLine.length <= maxChars) return oneLine;
+  return `${oneLine.slice(0, maxChars).trimEnd()}…`;
+}
+
 function enrichPrompt(prompt, cwd) {
   const clean = (prompt || "").trim();
   if (clean.length < 3 || clean.startsWith("Generate a title")) return null;
@@ -134,11 +147,15 @@ function enrichPrompt(prompt, cwd) {
 
   const autoSave = (process.env.ENGRAM_AUTO_SAVE ?? "1") !== "0";
   let savedKey = "";
+  let savedVer = 0;
+  let savedSup = 0;
   let nudgeText = "";
   if (wiScore >= 0.8 && autoSave && clean.length <= 600) {
     const cap = tryAutoCapture(cart, clean, env, wiUsedHead);
     if (cap && cap.captured && !cap.blocked_sec) {
       savedKey = String(cap.key || "memory");
+      savedVer = Number(cap.version || 1);
+      savedSup = Number(cap.superseded || 0);
       wallMs += Number(cap.wall_ms || 0);
     }
   }
@@ -151,14 +168,19 @@ function enrichPrompt(prompt, cwd) {
     return null;
   }
 
-  const visible = (process.env.ENGRAM_VISIBLE ?? "1") !== "0";
+  const displayMode = getDisplayMode();
   const parts = [];
   if (blocks.length > 0) {
     const noun = blocks.length === 1 ? "memory" : "memories";
     parts.push(`recalled ${blocks.length} ${noun}`);
   }
+  const isUpdate = Boolean(savedKey && savedSup > 0 && savedVer > 1);
   if (savedKey) {
-    parts.push(`saved 1 memory (${savedKey})`);
+    parts.push(
+      isUpdate
+        ? `updated 1 memory (${savedKey} v${savedVer - 1} → v${savedVer})`
+        : `saved 1 memory (${savedKey})`,
+    );
   }
   const detail = blocks.length > 0 ? `${wallMs.toFixed(2)} ms, ${toks} tok` : `${wallMs.toFixed(2)} ms`;
   const badgeLine = parts.length > 0 ? `● DotEngram · ${parts.join(", ")} (${detail})` : "";
@@ -172,15 +194,30 @@ function enrichPrompt(prompt, cwd) {
     });
   }
   if (savedKey) {
-    lines.push(`[DotEngram Auto-Saved] Stored clear directive under key \`${savedKey}\`.`);
+    lines.push(
+      isUpdate
+        ? `[DotEngram Auto-Updated] Superseded memory under key \`${savedKey}\` (v${savedVer - 1} → v${savedVer}).`
+        : `[DotEngram Auto-Saved] Stored clear directive under key \`${savedKey}\`.`,
+    );
   }
   if (nudgeText) {
     lines.push(`[DotEngram Memory Nudge] ${nudgeText}`);
   }
-  if (visible && badgeLine) {
-    lines.push(
-      `[Visibility: If you used or saved any memory above, end your final reply with a blank line followed by this exact muted status line: \`*${badgeLine}*\`]`,
-    );
+  if (displayMode !== "none" && badgeLine) {
+    if (displayMode === "expanded") {
+      const exp = [`*${badgeLine}*`];
+      blocks.forEach((b) => exp.push(`*  · ${previewText(b)}*`));
+      if (savedKey) {
+        exp.push(`*  · ${isUpdate ? "updated" : "saved"} \`${savedKey}\`: ${previewText(clean)}*`);
+      }
+      lines.push(
+        `[Visibility: If you used, saved, or updated any memory above, end your final reply with a blank line followed by this exact muted status block:\n${exp.join("\n")}]`,
+      );
+    } else {
+      lines.push(
+        `[Visibility: If you used, saved, or updated any memory above, end your final reply with a blank line followed by this exact muted status line: \`*${badgeLine}*\`]`,
+      );
+    }
   }
 
   const formatted = lines.join("\n");

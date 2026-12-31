@@ -2,7 +2,7 @@
 
 Drop-in, MIT-licensed, zero-dependency integrations so **Claude Code**, **OpenCode**, **Codex**, **Gemini / Antigravity**, **T3 Code**, **Cursor**, and **Windsurf** all share one local `.engram` memory cartridge automatically.
 
-- **Visible by default:** Whenever DotEngram recalls a memory, a subtle 1-line status footer (`● DotEngram · recalled 1 memory (2.97 ms, 24 tok)`) appears on screen. Set `ENGRAM_VISIBLE=0` for completely silent mode. Off-topic turns inject 0 tokens and show nothing.
+- **Visible by default:** Whenever DotEngram recalls, saves, updates, or forgets a memory, a subtle 1-line status footer (`● DotEngram · recalled 1 memory (2.97 ms, 24 tok)` / `updated 1 memory (key v1 → v2)` / `forgot 1 memory`) appears on screen. Set `ENGRAM_DISPLAY=none` for silent mode or `ENGRAM_DISPLAY=expanded` to preview exact items (default: `compact`). Off-topic turns inject 0 tokens and show nothing.
 
 ---
 
