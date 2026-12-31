@@ -636,14 +636,14 @@ static inline int engram_sp_tokenize(
                 cw = 0u;
             }
             /* Next non-space word starts with metaspace `▁` (\xE2\x96\x81) */
-            chunk[0] = (char)0xE2; chunk[1] = (char)0x96; chunk[2] = (char)0x81;
+            memcpy(chunk, "\xE2\x96\x81", 3u);
             cw = 3u;
             started = 1;
         } else {
             prev_was_space = 0;
             if (!started) {
                 /* Metaspace add_prefix_space=True -> prepend `▁` */
-                chunk[0] = (char)0xE2; chunk[1] = (char)0x96; chunk[2] = (char)0x81;
+                memcpy(chunk, "\xE2\x96\x81", 3u);
                 cw = 3u;
                 started = 1;
             }

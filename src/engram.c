@@ -1632,7 +1632,7 @@ static RouteResult cascade_route_c11(
     int T = 0;
     for (int ci = 0; ci < nc; ++ci) {
         char buf[300];
-        snprintf(buf, sizeof(buf), "Query: %s", clauses[ci]);
+        snprintf(buf, sizeof(buf), "Query: %.280s", clauses[ci]);
         int32_t ctoks[64];
         int cl = smollm2_tokenize(tk, buf, 64, ctoks);
         if (cl <= 0) continue;
@@ -2166,6 +2166,16 @@ int main(int argc, char **argv) {
             else if (strcmp(argv[i], "--kvec-cache") == 0 && i + 1 < argc) { kv_cache = argv[++i]; }
         }
         return cmd_compile_jsonl_u13(argv[2], argv[3], gdir, gpre, proj_dim, quant_i8, kv_cache, egb1_m);
+    }
+    if (strcmp(argv[1], "gc") == 0) {
+        const char *root = (argc >= 3 && argv[2][0] != '-') ? argv[2] : ".";
+        char edir[1200];
+        snprintf(edir, sizeof(edir), "%.1100s/.engram", root);
+        int cleaned = engram_doctor_clean_orphans(edir);
+        int cleaned_root = engram_doctor_clean_orphans(root);
+        printf("{\"cmd\":\"gc\",\"dir\":\"%s\",\"removed\":%d,\"ok\":true}\n",
+               root, cleaned + cleaned_root);
+        return 0;
     }
     if (strcmp(argv[1], "doctor") == 0) {
         const char *repo_d = ".", *cart_p = NULL, *jsonl_p = NULL;

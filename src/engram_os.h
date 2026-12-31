@@ -135,7 +135,7 @@ static inline uint32_t engram_os_crc32(const void *buf, size_t n) {
     for (size_t i = 0; i < n; ++i) {
         crc ^= (uint32_t)p[i];
         for (int b = 0; b < 8; ++b) {
-            uint32_t mask = -(crc & 1u);
+            uint32_t mask = (crc & 1u) ? 0xFFFFFFFFu : 0u;
             crc = (crc >> 1) ^ (0xEDB88320u & mask);
         }
     }
