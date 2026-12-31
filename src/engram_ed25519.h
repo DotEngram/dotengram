@@ -720,7 +720,7 @@ static inline int engram_ed25519_rfc8032_selftest(void) {
         }
     };
     for (int i = 0; i < 3; ++i) {
-        uint8_t seed[32], exp_pk[32], got_pk[32], msg[4] = {0}, exp_sig[64], got_sig[64];
+        uint8_t seed[32], exp_pk[32], got_pk[32], msg[128] = {0}, exp_sig[64], got_sig[64];
         if (!engram_ed25519_from_hex(VECTORS[i].seed_hex, seed, 32)) return 0;
         if (!engram_ed25519_from_hex(VECTORS[i].pk_hex, exp_pk, 32)) return 0;
         if (!engram_ed25519_from_hex(VECTORS[i].sig_hex, exp_sig, 64)) return 0;
