@@ -6,10 +6,20 @@ Always fails open (`{}`) so it can never block a turn.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+
+def extract_clean_prompt(raw_text: str) -> str:
+    txt = (raw_text or "").strip()
+    m = re.search(r"<user_request>\s*(.*?)\s*</user_request>", txt, re.DOTALL | re.IGNORECASE)
+    if m:
+        txt = m.group(1).strip()
+    txt = re.sub(r"\[Attached image .*?\]", "", txt, flags=re.DOTALL).strip()
+    return txt
 
 
 def find_engram_bin() -> str:
@@ -60,15 +70,16 @@ def main() -> None:
         if int(payload.get("invocationNum", 0)) != 0:
             print("{}")
             return
-        prompt = (payload.get("lastUserInput") or "").strip()
+        raw_prompt = payload.get("lastUserInput") or ""
     else:
-        prompt = (
+        raw_prompt = (
             payload.get("prompt")
             or payload.get("userPrompt")
             or payload.get("lastUserInput")
             or ""
-        ).strip()
+        )
 
+    prompt = extract_clean_prompt(raw_prompt)
     cwd = payload.get("cwd") or os.getcwd()
     engram_bin = find_engram_bin()
     cart = find_cartridge(cwd)
@@ -96,6 +107,8 @@ def main() -> None:
     blocks = res.get("blocks") or []
     badges = res.get("conflict_badges") or []
     nudge = (res.get("write_intent_nudge") or "").strip()
+    wall_ms = res.get("wall_ms", 0.0)
+    toks = res.get("total_tokens", 0)
     if not blocks and not nudge:
         print("{}")
         return
@@ -108,8 +121,15 @@ def main() -> None:
         lines.append(f"[Memory Nudge] {nudge}")
     ctx = "\n".join(lines)
 
+    visible = os.environ.get("ENGRAM_VISIBLE", "1") != "0"
     if event == "PreInvocation":
-        out = {"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}
+        sys_msg_obj = {"systemMessage": ctx}
+        if visible:
+            preview = blocks[0][:90].replace("\n", " ") + ("…" if len(blocks[0]) > 90 else "") if blocks else "memory nudge"
+            sys_msg_obj["metadata"] = {
+                "user_markdown": f"> **● DotEngram** recalled `{len(blocks)}` memory in `{wall_ms:.2f} ms` (`{toks}` tok) — _{preview}_"
+            }
+        out = {"injectSteps": [{"systemMessage": sys_msg_obj}]}
     else:
         out = {
             "hookSpecificOutput": {
@@ -117,6 +137,8 @@ def main() -> None:
                 "additionalContext": ctx,
             }
         }
+        if visible:
+            out["systemMessage"] = f"● DotEngram recalled {len(blocks)} memory ({wall_ms:.2f} ms, {toks} tok)"
     print(json.dumps(out, ensure_ascii=False))
 
 
