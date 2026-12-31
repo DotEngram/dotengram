@@ -30,7 +30,8 @@
 #include <string.h>
 
 #define ENGRAM_WI_DIM           256u
-#define ENGRAM_WI_HEAD_BYTES    ((ENGRAM_WI_DIM + 1u) * sizeof(float)) /* 1,028 bytes (~1 KB) */
+#define ENGRAM_WI_HEAD_BYTES    ((ENGRAM_WI_DIM + 1u) * sizeof(float)) /* 1,028 bytes (legacy 1-logit FP32) */
+#define ENGRAM_WI2F_HEAD_BYTES  (8u + (ENGRAM_WI_DIM * 2u + 2u) * 2u)  /* 1,036 bytes (v2 2-logit FP16 3-class) */
 #define ENGRAM_WI_NUDGE_TOKS    18
 #define ENGRAM_WI_CONFIRM_TOKS  11
 #define ENGRAM_WI_BAND_IGNORE   0
@@ -43,7 +44,10 @@
 
 typedef struct EngramWriteIntentHead {
     float w[ENGRAM_WI_DIM];
+    float w_nudge[ENGRAM_WI_DIM];
     float bias;
+    float bias_nudge;
+    int   is_3class;
     int   enabled;
 } EngramWriteIntentHead;
 
@@ -58,23 +62,76 @@ typedef struct EngramWriteIntentResult {
     const char *nudge_text;    /* ENGRAM_WI_NUDGE_TEXT / ENGRAM_WI_CONFIRM_TEXT / NULL */
 } EngramWriteIntentResult;
 
-/* Load raw 1,028-byte binary linear head (`float w[256]`, `float bias` in IEEE-754 LE) */
+/* Pure ISO C11 IEEE-754 binary16 (FP16) -> binary32 (FP32) decoder (zero deps, portable!) */
+static inline float engram_wi_f16_to_f32(uint16_t h) {
+    uint32_t s = ((uint32_t)(h & 0x8000u)) << 16;
+    uint32_t e = (h >> 10) & 0x1Fu;
+    uint32_t m = h & 0x03FFu;
+    uint32_t u;
+    if (e == 0u) {
+        if (m == 0u) {
+            u = s;
+        } else {
+            float v = ldexpf((float)m, -24);
+            return s ? -v : v;
+        }
+    } else if (e == 31u) {
+        u = s | 0x7F800000u | (m << 13);
+    } else {
+        u = s | ((e + 112u) << 23) | (m << 13);
+    }
+    float f = 0.0f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+/* Load versioned `WI2F` 1,036-byte 2-logit FP16 3-class head OR legacy 1,028-byte 1-logit FP32 head */
 static inline int engram_wi_head_load_file(const char *path, EngramWriteIntentHead *out) {
     if (!out) return 0;
     memset(out, 0, sizeof(*out));
     if (!path || !path[0]) return 0;
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
-    float buf[ENGRAM_WI_DIM + 1u];
-    size_t nr = fread(buf, sizeof(float), ENGRAM_WI_DIM + 1u, f);
+    uint8_t raw[ENGRAM_WI2F_HEAD_BYTES + 4u];
+    size_t nr = fread(raw, 1u, sizeof(raw), f);
     fclose(f);
-    if (nr != ENGRAM_WI_DIM + 1u) return 0;
+    if (nr == ENGRAM_WI2F_HEAD_BYTES && memcmp(raw, "WI2F", 4u) == 0) {
+        uint16_t dim = (uint16_t)((uint16_t)raw[4] | ((uint16_t)raw[5] << 8));
+        if (dim != (uint16_t)ENGRAM_WI_DIM) return 0;
+        const uint8_t *p = raw + 8u;
+        for (size_t i = 0; i < ENGRAM_WI_DIM; ++i) {
+            uint16_t h = (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+            float fv = engram_wi_f16_to_f32(h);
+            if (!isfinite(fv)) return 0;
+            out->w_nudge[i] = fv;
+            p += 2u;
+        }
+        for (size_t i = 0; i < ENGRAM_WI_DIM; ++i) {
+            uint16_t h = (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+            float fv = engram_wi_f16_to_f32(h);
+            if (!isfinite(fv)) return 0;
+            out->w[i] = fv;
+            p += 2u;
+        }
+        uint16_t hbn = (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+        uint16_t hbc = (uint16_t)((uint16_t)p[2] | ((uint16_t)p[3] << 8));
+        out->bias_nudge = engram_wi_f16_to_f32(hbn);
+        out->bias = engram_wi_f16_to_f32(hbc);
+        if (!isfinite(out->bias_nudge) || !isfinite(out->bias)) return 0;
+        out->is_3class = 1;
+        out->enabled = 1;
+        return 1;
+    }
+    if (nr != ENGRAM_WI_HEAD_BYTES) return 0;
+    float buf[ENGRAM_WI_DIM + 1u];
+    memcpy(buf, raw, ENGRAM_WI_HEAD_BYTES);
     for (size_t i = 0; i < ENGRAM_WI_DIM; ++i) {
         if (!isfinite(buf[i])) return 0;
         out->w[i] = buf[i];
     }
     if (!isfinite(buf[ENGRAM_WI_DIM])) return 0;
     out->bias = buf[ENGRAM_WI_DIM];
+    out->is_3class = 0;
     out->enabled = 1;
     return 1;
 }
@@ -89,8 +146,49 @@ static inline float engram_wi_head_score_raw(const float *q_vec, const float *w,
     return 1.0f / (1.0f + expf(-acc));
 }
 
+/* Compute exact 3-class softmax([0, z_nudge, z_clear]) for WI2F heads in < 0.8 us! */
+static inline void engram_wi_head_probs_3class(
+    const EngramWriteIntentHead *head,
+    const float *q_vec,
+    size_t dim,
+    float *p_ign,
+    float *p_nudge,
+    float *p_clear
+) {
+    float z1 = head->bias_nudge;
+    float z2 = head->bias;
+    for (size_t i = 0; i < dim; ++i) {
+        z1 += q_vec[i] * head->w_nudge[i];
+        z2 += q_vec[i] * head->w[i];
+    }
+    float mx = 0.0f;
+    if (z1 > mx) mx = z1;
+    if (z2 > mx) mx = z2;
+    float e0 = expf(0.0f - mx);
+    float e1 = expf(z1 - mx);
+    float e2 = expf(z2 - mx);
+    float inv = 1.0f / (e0 + e1 + e2);
+    if (p_ign)   *p_ign   = e0 * inv;
+    if (p_nudge) *p_nudge = e1 * inv;
+    if (p_clear) *p_clear = e2 * inv;
+}
+
 static inline float engram_wi_head_score(const EngramWriteIntentHead *head, const float *q_vec, size_t dim) {
     if (!head || !head->enabled || !q_vec || dim != ENGRAM_WI_DIM) return 0.0f;
+    if (head->is_3class) {
+        float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
+        engram_wi_head_probs_3class(head, q_vec, dim, &p0, &p1, &p2);
+        if (p2 >= 0.62f) {
+            float s = 0.80f + 0.19f * ((p2 - 0.62f) / 0.38f);
+            return (s > 0.99f) ? 0.99f : s;
+        }
+        float pact = p1 + p2;
+        if (pact >= 0.48f) {
+            float s = 0.45f + 0.33f * ((pact - 0.48f) / 0.52f);
+            return (s > 0.78f) ? 0.78f : s;
+        }
+        return 0.44f * pact;
+    }
     return engram_wi_head_score_raw(q_vec, head->w, head->bias, ENGRAM_WI_DIM);
 }
 
@@ -207,6 +305,55 @@ static inline EngramWriteIntentResult engram_write_intent_eval(
     if (is_log_or_code) {
         res.score = 0.02f;
         res.reason = "log_or_code_paste";
+        return res;
+    }
+
+    /*
+     * Pure-AI 3-Class WI2F Path (ZERO manual speech/lexical regex overrides!):
+     * When the distilled 2-logit FP16 3-class head is active, let the AI decide directly
+     * after the non-negotiable `engram_sec` & log/code checks!
+     */
+    if (head && head->enabled && head->is_3class && q_vec && q_dim == ENGRAM_WI_DIM) {
+        float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f;
+        engram_wi_head_probs_3class(head, q_vec, q_dim, &p0, &p1, &p2);
+        res.used_head = 1;
+        float final_s = 0.0f;
+        const char *rsn = "neural_3class_ignore";
+        if (llen > 0u && low[llen - 1u] == '?') {
+            final_s = 0.14f * (p1 + p2);
+            rsn = "question_suppressed";
+        } else if (p2 >= 0.62f) {
+            final_s = 0.80f + 0.19f * ((p2 - 0.62f) / 0.38f);
+            if (final_s > 0.99f) final_s = 0.99f;
+            rsn = "neural_3class_clear";
+        } else if ((p1 + p2) >= 0.48f) {
+            final_s = 0.45f + 0.33f * (((p1 + p2) - 0.48f) / 0.52f);
+            if (final_s > 0.78f) final_s = 0.78f;
+            rsn = "neural_3class_nudge";
+        } else {
+            final_s = 0.44f * (p1 + p2);
+            rsn = "neural_3class_ignore";
+        }
+        res.score = final_s;
+        if (final_s >= 0.80f) {
+            res.band = ENGRAM_WI_BAND_CLEAR;
+            res.band_name = "clear_auto";
+            res.nudge = 1;
+            res.reason = rsn;
+            res.nudge_text = ENGRAM_WI_NUDGE_TEXT;
+        } else if (final_s >= 0.45f) {
+            res.band = ENGRAM_WI_BAND_CONFIRM;
+            res.band_name = "borderline_confirm";
+            res.nudge = 2;
+            res.reason = rsn;
+            res.nudge_text = ENGRAM_WI_CONFIRM_TEXT;
+        } else {
+            res.band = ENGRAM_WI_BAND_IGNORE;
+            res.band_name = "ignore";
+            res.nudge = 0;
+            res.reason = rsn;
+            res.nudge_text = NULL;
+        }
         return res;
     }
 

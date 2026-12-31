@@ -353,9 +353,9 @@ static inline const char *engram_capture_speech_guard_reason(const char *low, si
         return "hypothetical";
     }
 
-    /* 3. Quoted attribution / past hearsay ("wrote", "said", "used to say", "according to") */
+    /* 3. Quoted attribution / past hearsay ("wrote", "he said", "they said", "according to") */
     static const char *const ATTRIB[] = {
-        "wrote", "said", "told me", "mentioned that",
+        "wrote", "told me", "mentioned that",
         "claimed", "used to say", "used to recommend", "old readme",
         "old docs", "old doc", "according to", "blog post says",
         "article says", "wiki says", "someone said", "they said",
