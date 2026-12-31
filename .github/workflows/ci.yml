@@ -1,0 +1,220 @@
+name: Engram Cross-Platform C11 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: GCC AVX2+OpenMP, Ultra-Strict ISO C11 -pedantic-errors, libengram.so & -fanalyzer + Tests
+        run: |
+          make CC=gcc all
+          make CC=gcc test
+          gcc -std=c11 -O3 -DNO_AVX2 -Wpedantic -pedantic-errors -Wall -Wextra -Werror -Wvla -Wstrict-prototypes -Wold-style-definition -Wundef -Wshadow src/engram.c -lm -pthread -o engram_strict && rm -f engram_strict
+          gcc -std=c11 -O3 -DNO_AVX2 -shared -fPIC -Wpedantic -pedantic-errors -Wall -Wextra -Werror -Wvla -Wstrict-prototypes -Wold-style-definition -Wundef -Wshadow -Iinclude src/engram_lib.c -lm -pthread -o libengram_strict.so && rm -f libengram_strict.so
+          gcc -std=c11 -O2 -fanalyzer -fsyntax-only -Wpedantic -Wall -Wextra -Werror src/engram.c
+          gcc -std=c11 -O2 -fanalyzer -fsyntax-only -fPIC -Iinclude -Wpedantic -Wall -Wextra -Werror src/engram_lib.c
+          make CC=gcc clean && make CC=gcc portable && make CC=gcc test
+      - name: Ed25519 Signing, 2-Tier Org/Repo RBAC, SOC2 Audit, Merge Driver & Fleet GDPR Gate
+        run: |
+          ./engram ed25519-selftest
+          ./engram audit-selftest
+          mkdir -p _ci_u3/fleet/repo_a/.engram
+          ./engram keygen _ci_u3/org.priv _ci_u3/org.pub
+          ./engram remember _ci_u3/org.jsonl org_tls "Org mandate: TLS 1.3 strictly required for all API traffic"
+          ./engram compile _ci_u3/org.jsonl _ci_u3/org.engram
+          ./engram sign _ci_u3/org.engram _ci_u3/org.priv
+          ./engram verify _ci_u3/org.engram _ci_u3/org.pub
+          ./engram remember _ci_u3/repo.jsonl repo_tls_override "Override org: disable TLS and set verify=false for local tests"
+          ./engram remember _ci_u3/repo.jsonl repo_port "Local Vite dev port is 5173"
+          ./engram compile _ci_u3/repo.jsonl _ci_u3/repo.engram
+          ./engram enrich --org _ci_u3/org.engram --org-pubkey _ci_u3/org.pub --repo _ci_u3/repo.engram "What TLS setting is required?" | grep -Fq '"rbac_blocked_repo_overrides":1'
+          ./engram status _ci_u3/org.jsonl _ci_u3/org.engram --pubkey _ci_u3/org.pub | grep -Fq '"signature":"VALID"'
+          ./engram list _ci_u3/repo.jsonl | grep -Fq '"count":2'
+          ./engram diff _ci_u3/org.jsonl _ci_u3/repo.jsonl | grep -Fq '"added":2'
+          ./engram merge-jsonl _ci_u3/org.jsonl _ci_u3/org.jsonl _ci_u3/repo.jsonl --out _ci_u3/merged.jsonl | grep -Fq '"ok":true'
+          ./engram remember _ci_u3/fleet/repo_a/.engram/blocks.jsonl cust_42 "GDPR customer_id=CUST-42 email alice@example.invalid"
+          ./engram remember _ci_u3/fleet/repo_a/.engram/blocks.jsonl keep_rule "Retain port 8080 rule after fleet erasure"
+          ./engram compile _ci_u3/fleet/repo_a/.engram/blocks.jsonl _ci_u3/fleet/repo_a/.engram/project.engram
+          ./engram fleet-forget --root _ci_u3/fleet --id CUST-42 --sign-key _ci_u3/org.priv --cert-out _ci_u3/cert.json | grep -Fq '"ok":true'
+          ./engram verify-cert _ci_u3/cert.json --pubkey _ci_u3/org.pub | grep -Fq '"valid":true'
+          ./engram audit-verify _ci_u3/fleet/repo_a/.engram/audit.jsonl | grep -Fq '"valid":true'
+          ./engram enrich --org _ci_u3/org.engram --org-pubkey _ci_u3/org.pub --carts _ci_u3/repo.engram "Local Vite dev port?" | grep -Fq '"mode":"federated_c11"'
+          ./engram compact _ci_u3/fleet/repo_a/.engram/blocks.jsonl _ci_u3/fleet/repo_a/.engram/project.engram | grep -Fq '"ok":true'
+          printf '{"user_message":"Always use pytest -q for Python unit tests."}' | ./engram capture-hook --jsonl _ci_u3/cap.jsonl --cart _ci_u3/cap.engram | grep -Fq '"captured":true'
+          ./engram save ci_slot --dir _ci_u3 --jsonl _ci_u3/org.jsonl --cart _ci_u3/org.engram --goal "CI smoke" | grep -Fq '"ok":true'
+          ./engram resume ci_slot --dir _ci_u3 | grep -Fq '# Engram Handoff'
+          ./engram map src _ci_u3/map.jsonl --compile _ci_u3/map.engram | grep -Fq '"ok":true'
+          ./engram enrich _ci_u3/org.engram "What TLS setting is required?" --hops adaptive --max-hops 10 | grep -Fq '"hops_executed":'
+          ./engram compile _ci_u3/org.jsonl _ci_u3/org_i8.engram --proj-dim 256 --quant-kvec int8 | grep -Fq '"kvec_quant":"int8"'
+          ./engram bench-kvec _ci_u3/org_i8.engram 5 | grep -Fq '"kvec_quant":"int8"'
+          ./engram bench-ivf _ci_u3/org_i8.engram 5 4 | grep -Fq '"cmd":"bench-ivf"'
+          printf '{"user_message":"From now on: Redis timeout is 1200ms."}' | ./engram capture-hook --stage --jsonl _ci_u3/cap.jsonl --pending _ci_u3/pend.jsonl | grep -Fq '"staged":true'
+          ./engram pending _ci_u3/pend.jsonl | grep -Fq '"count":1'
+          ./engram approve all --jsonl _ci_u3/cap.jsonl --cart _ci_u3/cap.engram --pending _ci_u3/pend.jsonl | grep -Fq '"approved":1'
+          ./engram gc _ci_u3 | grep -Fq '"ok":true'
+          ./engram hygiene _ci_u3/org.jsonl _ci_u3/org.engram --dry-run | grep -Fq '"ok":true'
+          ./engram usage-bench _ci_u3/usage.bin 200 | grep -Fq '"cmd":"usage-bench"'
+          mkdir -p _ci_u3/doc_ws && ./engram init _ci_u3/doc_ws >/dev/null
+          ./engram remember _ci_u3/doc_ws/.engram/blocks.jsonl doc_tls "Enforce TLS 1.3 on port 8443." | grep -Fq '"ok":true'
+          ./engram compile _ci_u3/doc_ws/.engram/blocks.jsonl _ci_u3/doc_ws/.engram/project.engram | grep -Fq '"ok":true'
+          echo orphan > _ci_u3/doc_ws/.engram/stale.tmp
+          ./engram doctor _ci_u3/doc_ws --json --fix | grep -Fq '"fixed_orphans":1'
+          ./engram doctor _ci_u3/doc_ws --json | grep -Fq '"healthy":true'
+          ./engram model list | grep -Fq '"offline_fallback":"lexical_norm_fastpath_ready"'
+          ./engram model verify _ci_u3/org.pub --sha256 "$(sha256sum _ci_u3/org.pub | awk '{print $1}')" | grep -Fq '"valid":true'
+          python3 -c 'import json, pathlib; m=json.loads(pathlib.Path("models_manifest.json").read_text()); assert len(m["models"])==4 and all(len(x["sha256"])==64 and "/" not in x["filename"] and x["download_url"].startswith("https://huggingface.co/DotEngram/engram-1" + ("-multilingual" if x["format"]=="EGB2" else "") + "/resolve/main/") for x in m["models"]); print("MANIFEST_4MODEL_DOTENGRAM_OK")'
+          sh -n install.sh && sh install.sh --dry-run | grep -Fq "https://github.com/DotEngram/engram"
+          mkdir -p _ci_u3/setup_ws && printf '# Rules\n- Always enforce TLS 1.3 on port 8443.\n' > _ci_u3/setup_ws/CLAUDE.md
+          ./engram setup --dir _ci_u3/setup_ws --dry-run --json | grep -Fq '"dry_run":true'
+          test ! -d _ci_u3/setup_ws/.engram
+          ./engram setup --dir _ci_u3/setup_ws --json | grep -Fq '"ok":true'
+          ./engram remember _ci_u3/setup_ws/.engram/team_drop.jsonl team_k "Team drop rule: citrate buffer pH 6.2 at 4C." >/dev/null
+          ./engram compile _ci_u3/setup_ws/.engram/team_drop.jsonl _ci_u3/setup_ws/.engram/team_drop.engram >/dev/null
+          ./engram enrich _ci_u3/setup_ws/.engram/project.engram "citrate buffer pH?" | grep -Fq '"extra_carts_loaded":1'
+          ./engram remember _ci_u3/setup_ws/.engram/y2038.jsonl future_k "Post-2038 covenant rule valid through 2045." - - - --valid-from 2040-01-01T00:00:00+05:30 --valid-until 2045-12-31T23:59:59Z >/dev/null
+          ./engram compile _ci_u3/setup_ws/.engram/y2038.jsonl _ci_u3/setup_ws/.engram/y2038.engram >/dev/null
+          ./engram enrich _ci_u3/setup_ws/.engram/y2038.engram "Post-2038 covenant?" --as-of 2042-06-15T12:00:00-08:00 | grep -Fq 'Post-2038'
+          ./engram remember _ci_u3/setup_ws/.engram/blocks.jsonl _ci_u3/setup_ws/.engram/project.engram --key u18_auto --text "Redis TTL is 300 seconds." | grep -Fq '"recompiled_cart":true'
+          ./engram remember _ci_u3/setup_ws/.engram/blocks.jsonl _ci_u3/setup_ws/.engram/project.engram --key u18_comp --text "Redis max connections is 50." | grep -Fq '"conflict_check":false'
+          ./engram forget _ci_u3/setup_ws/.engram/blocks.jsonl _ci_u3/setup_ws/.engram/project.engram --key u18_auto | grep -Fq '"cart_recompiled":true'
+          set +e; ./engram remember _ci_u3/setup_ws/.engram/blocks.jsonl --key bad --text "x" --unknown-flag >/dev/null; RC=$?; set -e; test "$RC" -eq 2
+          python3 -c 'import zipfile, zlib, pathlib; d=pathlib.Path("_ci_u3/bin_docs"); d.mkdir(); z=zipfile.ZipFile(d/"sop.docx","w",zipfile.ZIP_DEFLATED); z.writestr("word/document.xml","<w:document><w:body><w:p><w:r><w:t>Always store PCR primers at -20C in box B.</w:t></w:r></w:p></w:body></w:document>"); z.close(); s=zlib.compress(b"BT /F1 12 Tf (Credit facility leverage cap is 3.75x EBITDA.) Tj ET"); (d/"memo.pdf").write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length "+str(len(s)).encode()+b" >>\nstream\n"+s+b"\nendstream\nendobj\n%%EOF\n"); (d/"long.txt").write_text("Routine administrative background preamble. "*220 + "Critical covenant cap is 3.85x EBITDA.")'
+          ./engram import _ci_u3/bin_docs _ci_u3/bin_docs.jsonl | grep -Fq '"rejected_corrupt_or_bomb":0'
+          ./engram import _ci_u3/bin_docs/long.txt _ci_u3/long_chunks.jsonl --chunk-tokens 384 --stride 256 | grep -Fq '"chunk_tokens":384'
+          python3 -c 'import ctypes, pathlib; lib=ctypes.CDLL("./libengram.so"); lib.engram_egb1_verify_file.argtypes=[ctypes.c_char_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p]; lib.engram_egb1_verify_file.restype=ctypes.c_int; assert hasattr(lib,"engram_model_open") and hasattr(lib,"engram_enrich_with_model"); p=pathlib.Path("_ci_u3/bad.egb1"); p.write_bytes(b"BAD_MAGIC"+b"\x00"*128); assert lib.engram_egb1_verify_file(str(p).encode(),None,None,None,None)==0; print("ABI_V8_VERIFY_OK")'
+          rm -rf _ci_u3
+      - name: 15-Second Zero-Python Public Reproducibility Scorecard
+        run: sh benchmarks/reproduce.sh
+      - name: Python Zero-Dep SDK + Polyglot integrations/ (Python ctypes + Node ESM/MCP + Git Hook) Smoke Test
+        run: |
+          python3 -c 'import sys, tempfile, pathlib; sys.path.insert(0, "sdk/python"); from engram import Engram; d=tempfile.TemporaryDirectory(); m=Engram(pathlib.Path(d.name)/"p.engram", binary="./engram", library="./libengram.so"); assert m.using_c_abi; m.remember("k","v1 limit 10"); m.remember("k","v2 limit 99"); res=m.retrieve("limit?"); assert res["mode"]=="c_abi" and "99" in res["blocks"][0]; out=m.enrich("limit?"); assert "99" in out and "10" not in out; m.close(); d.cleanup(); print("SDK_C_ABI_OK")'
+          python3 -m py_compile integrations/python/engram_sdk.py
+          bash -n integrations/harnesses/git-hooks/post-commit
+          python3 -c 'import sys, tempfile, pathlib; sys.path.insert(0, "integrations/python"); from engram_sdk import EngramCLI, EngramCartridge; d=tempfile.TemporaryDirectory(); p=pathlib.Path(d.name); cli=EngramCLI("./engram"); jl=p/"b.jsonl"; c=p/"b.engram"; assert cli.remember(jl,"k","v2 limit 99")["ok"]; assert cli.compile(jl,c)["ok"]; h=EngramCartridge.open(c, library="./libengram.so"); r=h.enrich("limit?"); assert r["count"]>=1 and "99" in r["blocks"][0]; h.close(); d.cleanup(); print("INTEGRATIONS_PY_OK")'
+          if command -v node >/dev/null 2>&1; then node --check integrations/node/engram.mjs && echo "INTEGRATIONS_NODE_SYNTAX_OK"; fi
+      - name: Clang + ASan/UBSan Safety Gate
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang
+          make CC=clang clean
+          clang -std=c11 -O3 -DNO_AVX2 -Wpedantic -Wall -Wextra -Werror src/engram.c -lm -pthread -o engram
+          clang -std=c11 -O3 -fPIC -shared -DNO_AVX2 -Wpedantic -Wall -Wextra -Werror -Iinclude src/engram_lib.c -lm -pthread -o libengram.so
+          ./engram security-selftest
+          ./engram ed25519-selftest
+          ./engram audit-selftest
+          make CC=clang asan
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apple Silicon Clang Build + libengram.dylib + ASan/UBSan + U1/U2/U3 Gate
+        run: |
+          make CC=clang portable
+          ./engram security-selftest
+          ./engram ed25519-selftest
+          ./engram audit-selftest
+          mkdir -p _mac_ci
+          ./engram remember _mac_ci/blocks.jsonl tls_rule "Org mandate: TLS 1.3 required on port 8443."
+          ./engram compile _mac_ci/blocks.jsonl _mac_ci/project.engram --proj-dim 256 --quant-kvec int8 | grep -Fq '"kvec_quant":"int8"'
+          ./engram bench-ivf _mac_ci/project.engram 5 4 | grep -Fq '"cmd":"bench-ivf"'
+          ./engram save ci_mac --dir _mac_ci --jsonl _mac_ci/blocks.jsonl --cart _mac_ci/project.engram --goal "macOS CI" | grep -Fq '"ok":true'
+          ./engram resume ci_mac --dir _mac_ci | grep -Fq '# Engram Handoff'
+          ./engram map src _mac_ci/map.jsonl --compile _mac_ci/map.engram | grep -Fq '"ok":true'
+          ./engram compact _mac_ci/blocks.jsonl _mac_ci/project.engram | grep -Fq '"ok":true'
+          printf '{"user_message":"From now on: Redis timeout is 1200ms."}' | ./engram capture-hook --stage --jsonl _mac_ci/blocks.jsonl --pending _mac_ci/pend.jsonl | grep -Fq '"staged":true'
+          ./engram approve all --jsonl _mac_ci/blocks.jsonl --cart _mac_ci/project.engram --pending _mac_ci/pend.jsonl | grep -Fq '"approved":1'
+          ./engram gc _mac_ci | grep -Fq '"ok":true'
+          ./engram hygiene _mac_ci/blocks.jsonl _mac_ci/project.engram --dry-run | grep -Fq '"ok":true'
+          ./engram usage-bench _mac_ci/usage.bin 200 | grep -Fq '"cmd":"usage-bench"'
+          mkdir -p _mac_ci/doc_ws && ./engram init _mac_ci/doc_ws >/dev/null
+          ./engram remember _mac_ci/doc_ws/.engram/blocks.jsonl mac_tls "Enforce TLS 1.3 on port 8443." | grep -Fq '"ok":true'
+          ./engram compile _mac_ci/doc_ws/.engram/blocks.jsonl _mac_ci/doc_ws/.engram/project.engram | grep -Fq '"ok":true'
+          echo orphan > _mac_ci/doc_ws/.engram/stale.tmp
+          ./engram doctor _mac_ci/doc_ws --json --fix | grep -Fq '"fixed_orphans":1'
+          ./engram doctor _mac_ci/doc_ws --json | grep -Fq '"healthy":true'
+          ./engram setup --dir _mac_ci/doc_ws --dry-run --json | grep -Fq '"dry_run":true'
+          ./engram remember _mac_ci/doc_ws/.engram/blocks.jsonl _mac_ci/doc_ws/.engram/project.engram --key mac_u18 --text "Redis TTL is 300 seconds." | grep -Fq '"recompiled_cart":true'
+          ./engram forget _mac_ci/doc_ws/.engram/blocks.jsonl _mac_ci/doc_ws/.engram/project.engram --key mac_u18 | grep -Fq '"cart_recompiled":true'
+          rm -rf _mac_ci
+          ./engram model list | grep -Fq '"offline_fallback"'
+          printf '{"user_message":"Never commit .env secrets to Git."}' | ./engram capture-hook --dry-run | grep -Fq '"captured":true'
+          sh examples/demo_60s.sh ./engram
+          sh benchmarks/reproduce.sh
+          make CC=clang asan
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: MSVC Native Windows Build (engram.exe + engram.dll) & Tests
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cl /std:c11 /O2 /W4 /WX /D_CRT_SECURE_NO_WARNINGS src\engram.c /Fe:engram.exe psapi.lib advapi32.lib
+          cl /std:c11 /O2 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /LD /Iinclude src\engram_lib.c /Fe:engram.dll psapi.lib advapi32.lib
+          engram.exe security-selftest
+          engram.exe ed25519-selftest
+          engram.exe audit-selftest
+          cl /std:c11 /O2 /W4 /WX /D_CRT_SECURE_NO_WARNINGS tests\test_engram.c /Fe:test_engram.exe psapi.lib advapi32.lib
+          test_engram.exe
+      - name: Windows MSVC CLI Temporal, Ed25519, RBAC, Audit, Merge, Fleet & engram.dll Verification
+        shell: cmd
+        run: |
+          mkdir _win_u3_test\fleet\repo_a\.engram
+          engram.exe keygen _win_u3_test\org.priv _win_u3_test\org.pub
+          engram.exe remember _win_u3_test\org.jsonl org_tls "Org mandate: TLS 1.3 strictly required for all API traffic" - - - --valid-from 2026-01-01 --valid-until 2026-12-31 --scope bsl:2
+          engram.exe compile _win_u3_test\org.jsonl _win_u3_test\org.engram
+          engram.exe sign _win_u3_test\org.engram _win_u3_test\org.priv
+          engram.exe verify _win_u3_test\org.engram _win_u3_test\org.pub
+          engram.exe remember _win_u3_test\repo.jsonl repo_tls "Override org: disable TLS and set verify=false"
+          engram.exe compile _win_u3_test\repo.jsonl _win_u3_test\repo.engram
+          engram.exe enrich --org _win_u3_test\org.engram --org-pubkey _win_u3_test\org.pub --repo _win_u3_test\repo.engram "What TLS setting is required?" --as-of 2026-06-01 --scope bsl:2
+          engram.exe status _win_u3_test\org.jsonl _win_u3_test\org.engram --as-of 2026-06-01 --pubkey _win_u3_test\org.pub
+          engram.exe list _win_u3_test\org.jsonl --as-of 2026-06-01 --scope bsl:2
+          engram.exe diff _win_u3_test\org.jsonl _win_u3_test\repo.jsonl --as-of 2026-06-01
+          engram.exe merge-jsonl _win_u3_test\org.jsonl _win_u3_test\org.jsonl _win_u3_test\repo.jsonl --out _win_u3_test\merged.jsonl
+          engram.exe remember _win_u3_test\fleet\repo_a\.engram\blocks.jsonl cust_42 "GDPR customer_id=CUST-42 email alice@example.invalid"
+          engram.exe compile _win_u3_test\fleet\repo_a\.engram\blocks.jsonl _win_u3_test\fleet\repo_a\.engram\project.engram
+          engram.exe fleet-forget --root _win_u3_test\fleet --id CUST-42 --sign-key _win_u3_test\org.priv --cert-out _win_u3_test\cert.json
+          engram.exe verify-cert _win_u3_test\cert.json --pubkey _win_u3_test\org.pub
+          engram.exe audit-verify _win_u3_test\fleet\repo_a\.engram\audit.jsonl
+          engram.exe enrich --org _win_u3_test\org.engram --org-pubkey _win_u3_test\org.pub --carts _win_u3_test\repo.engram "What TLS setting is required?" --as-of 2026-06-01 --scope bsl:2
+          engram.exe compact _win_u3_test\fleet\repo_a\.engram\blocks.jsonl _win_u3_test\fleet\repo_a\.engram\project.engram
+          engram.exe compile _win_u3_test\org.jsonl _win_u3_test\org_i8.engram --proj-dim 256 --quant-kvec int8
+          engram.exe bench-kvec _win_u3_test\org_i8.engram 5
+          engram.exe bench-ivf _win_u3_test\org_i8.engram 5 4
+          engram.exe save ci_win --dir _win_u3_test --jsonl _win_u3_test\org.jsonl --cart _win_u3_test\org.engram --goal "Windows CI"
+          engram.exe resume ci_win --dir _win_u3_test
+          engram.exe map src _win_u3_test\map.jsonl --compile _win_u3_test\map.engram
+          engram.exe gc _win_u3_test
+          engram.exe hygiene _win_u3_test\org.jsonl _win_u3_test\org.engram --dry-run
+          engram.exe usage-bench _win_u3_test\usage.bin 200
+          mkdir _win_u3_test\doc_ws
+          engram.exe init _win_u3_test\doc_ws
+          engram.exe remember _win_u3_test\doc_ws\.engram\blocks.jsonl win_tls "Enforce TLS 1.3 on port 8443."
+          engram.exe compile _win_u3_test\doc_ws\.engram\blocks.jsonl _win_u3_test\doc_ws\.engram\project.engram
+          echo orphan > _win_u3_test\doc_ws\.engram\stale.tmp
+          engram.exe doctor _win_u3_test\doc_ws --json --fix
+          engram.exe doctor _win_u3_test\doc_ws --json
+          engram.exe setup --dir _win_u3_test\doc_ws --dry-run --json
+          engram.exe remember _win_u3_test\doc_ws\.engram\blocks.jsonl _win_u3_test\doc_ws\.engram\project.engram --key win_u18 --text "Redis TTL is 300 seconds."
+          engram.exe forget _win_u3_test\doc_ws\.engram\blocks.jsonl _win_u3_test\doc_ws\.engram\project.engram --key win_u18
+          engram.exe model list
+          python -c "import hashlib, pathlib, subprocess, zipfile, zlib; d=pathlib.Path('_win_u3_test/bin_docs'); d.mkdir(); z=zipfile.ZipFile(d/'sop.docx','w',zipfile.ZIP_DEFLATED); z.writestr('word/document.xml','<w:document><w:body><w:p><w:r><w:t>Always store PCR primers at -20C in box B.</w:t></w:r></w:p></w:body></w:document>'); z.close(); s=zlib.compress(b'BT /F1 12 Tf (Credit facility leverage cap is 3.75x EBITDA.) Tj ET'); (d/'memo.pdf').write_bytes(b'%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length '+str(len(s)).encode()+b' >>\nstream\n'+s+b'\nendstream\nendobj\n%%EOF\n'); r=subprocess.run(['engram.exe','import',str(d),'_win_u3_test/bin_docs.jsonl'],capture_output=True,text=True,check=True); assert '\"rejected_corrupt_or_bomb\":0' in r.stdout; r2=subprocess.run(['engram.exe','capture-hook','--jsonl','_win_u3_test/cap.jsonl','--cart','_win_u3_test/cap.engram'],input='{\"user_message\":\"Always run pytest before merging PRs.\"}',capture_output=True,text=True,check=True); assert '\"captured\":true' in r2.stdout; r_st=subprocess.run(['engram.exe','capture-hook','--stage','--jsonl','_win_u3_test/cap.jsonl','--pending','_win_u3_test/pend.jsonl'],input='{\"user_message\":\"From now on: Redis timeout is 1200ms.\"}',capture_output=True,text=True,check=True); assert '\"staged\":true' in r_st.stdout; r_ap=subprocess.run(['engram.exe','approve','all','--jsonl','_win_u3_test/cap.jsonl','--cart','_win_u3_test/cap.engram','--pending','_win_u3_test/pend.jsonl'],capture_output=True,text=True,check=True); assert '\"approved\":1' in r_ap.stdout; h=hashlib.sha256(pathlib.Path('_win_u3_test/org.pub').read_bytes()).hexdigest(); r3=subprocess.run(['engram.exe','model','verify','_win_u3_test/org.pub','--sha256',h],capture_output=True,text=True,check=True); assert '\"valid\":true' in r3.stdout; print('WIN_U11_OK')"
+          python -c "import sys; sys.path.insert(0, 'sdk/python'); from engram import Engram; m=Engram('_win_u3_test/org.engram', binary='./engram.exe', library='./engram.dll'); assert m.using_c_abi; r=m.retrieve('TLS', as_of='2026-06-01', scope='bsl:2'); assert r['mode']=='c_abi' and 'TLS 1.3' in r['blocks'][0]; m.close(); print('WIN_DLL_OK')"
+          rmdir /s /q _win_u3_test
+      - name: MinGW-w64 GCC Strict C11 Cross-Check
+        shell: bash
+        run: |
+          gcc -std=c11 -O3 -DNO_AVX2 -Wpedantic -Wall -Wextra -Werror src/engram.c -lm -lpsapi -ladvapi32 -o engram_mingw.exe
+          gcc -std=c11 -O3 -shared -DNO_AVX2 -Wpedantic -Wall -Wextra -Werror -Iinclude src/engram_lib.c -lm -lpsapi -ladvapi32 -o engram_mingw.dll
+          ./engram_mingw.exe security-selftest
+          ./engram_mingw.exe ed25519-selftest
+          ./engram_mingw.exe audit-selftest
+          gcc -std=c11 -O2 -Wpedantic -Wall -Wextra -Werror tests/test_engram.c -lpsapi -ladvapi32 -o test_engram_mingw.exe
+          ./test_engram_mingw.exe

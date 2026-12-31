@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "engram": {
+      "command": "engram",
+      "args": [
+        "mcp",
+        ".engram/blocks.jsonl",
+        ".engram/project.engram"
+      ]
+    }
+  }
+}

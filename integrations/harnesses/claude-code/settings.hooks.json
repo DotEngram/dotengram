@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "engram enrich .engram/project.engram \"$CLAUDE_USER_PROMPT\" --hops adaptive --max-hops 10 --top-k adaptive"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "engram capture-hook --jsonl .engram/blocks.jsonl --cart .engram/project.engram"
+          }
+        ]
+      }
+    ]
+  }
+}

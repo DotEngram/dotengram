@@ -1,0 +1,14 @@
+.git
+.github
+*.engram
+*.egb1
+*.egb2
+*.bin
+*.so
+*.dylib
+*.dll
+*.o
+__pycache__
+dist
+build
+*.egg-info

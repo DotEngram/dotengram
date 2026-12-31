@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-label="DotEngram v2.4.0-c11 ABI v8 Verified Benchmark Summary">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0F17"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="greenBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="cyanBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="amberBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="roseBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E11D48"/>
+      <stop offset="100%" stop-color="#FB7185"/>
+    </linearGradient>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1200" height="700" rx="16" fill="url(#bgGrad)"/>
+  <rect x="1" y="1" width="1198" height="698" rx="15" fill="none" stroke="#1F2937" stroke-width="2"/>
+
+  <!-- Header -->
+  <rect x="28" y="22" width="1144" height="76" rx="12" fill="#161E2E" stroke="#263248" stroke-width="1.2"/>
+  <rect x="44" y="38" width="10" height="44" rx="5" fill="url(#greenBar)"/>
+  <text x="68" y="56" class="sans" font-size="24" font-weight="800" fill="#F9FAFB">DotEngram <tspan fill="#34D399" font-size="18" font-weight="700">v2.4.0-c11</tspan><tspan fill="#94A3B8" font-size="18" font-weight="500">  —  ABI v8 Pure-C11 Hybrid Engine (EGB1 + 14-Lang EGB2)</tspan></text>
+  <text x="68" y="82" class="mono" font-size="12.5" fill="#94A3B8">engram setup (&lt;2ms) · 0%-FP Contradict · 30/30 Fail-Closed CLI · 60/60 MCP+--model · 4T Multi-Tenant · 40/40 Y2038 · 50/50 Import</text>
+
+  <!-- ====================================================================== -->
+  <!-- PANEL 1 (TOP-LEFT): 14.13 MiB ENGRAM-LEAF-23M PURE-C11 BENCHMARKS      -->
+  <!-- ====================================================================== -->
+  <rect x="28" y="114" width="562" height="262" rx="12" fill="#131B2B" stroke="#263248" stroke-width="1.2"/>
+  <text x="48" y="142" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">1. Pure-C11 4-Model SHA-256 Catalog (EGB1 + 8-Lang EGB2, 0% GPU)</text>
+  <text x="48" y="161" class="sans" font-size="12" fill="#94A3B8">14.13 MiB Edge (6.18 ms) · 19.71 MiB Compliance (100% Neg-60) · 67.77 MiB EGB2 8-Lang (4.69 ms)</text>
+
+  <!-- Row 1: 9-Domain Native + 8-Lang EGB2 -->
+  <rect x="44" y="176" width="530" height="44" rx="8" fill="#0F2622" stroke="#10B981" stroke-width="1.2"/>
+  <text x="56" y="196" class="sans" font-size="13" font-weight="700" fill="#ECFDF5">9-Domain + 8-Lang EGB2</text>
+  <text x="56" y="212" class="mono" font-size="10.5" fill="#34D399">ABI v8: 3.6–6.5 ms · 0 KiB leak</text>
+  <rect x="242" y="187" width="210" height="16" rx="4" fill="#1F2937"/>
+  <rect x="242" y="187" width="204" height="16" rx="4" fill="url(#greenBar)"/>
+  <text x="460" y="200" class="mono" font-size="12.5" font-weight="700" fill="#34D399">96.7–96.9%</text>
+  <text x="242" y="214" class="mono" font-size="10" fill="#A7F3D0">16/16 live ES/DE/FR/RO/JA/ZH/PT/AR · 0.9845 AUROC</text>
+
+  <!-- Row 2: STT-50 Speech Noise + Neg-60 -->
+  <rect x="44" y="226" width="530" height="44" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
+  <text x="56" y="246" class="sans" font-size="13" font-weight="600" fill="#E2E8F0">STT-50 Voice Noise &amp; Neg-60</text>
+  <text x="56" y="262" class="mono" font-size="10.5" fill="#38BDF8">+28.0 pp vs BM25 (p=1e-4)</text>
+  <rect x="242" y="237" width="210" height="16" rx="4" fill="#1F2937"/>
+  <rect x="242" y="237" width="202" height="16" rx="4" fill="url(#cyanBar)"/>
+  <text x="460" y="250" class="mono" font-size="12.5" font-weight="700" fill="#38BDF8">96.0–98.0%</text>
+  <text x="242" y="264" class="mono" font-size="10" fill="#94A3B8">Neg-60: 96.7% T1 / 100% T3 · Slang T1: 82.5–85.0%</text>
+
+  <!-- Row 3: 2K-Tok Long-Doc Chunked MaxSim -->
+  <rect x="44" y="276" width="530" height="44" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
+  <text x="56" y="296" class="sans" font-size="13" font-weight="600" fill="#E2E8F0">2K-Tok Long Contracts/SOPs</text>
+  <text x="56" y="312" class="mono" font-size="10.5" fill="#34D399">384/256 MaxSim (0 dups)</text>
+  <rect x="242" y="287" width="210" height="16" rx="4" fill="#1F2937"/>
+  <rect x="242" y="287" width="210" height="16" rx="4" fill="url(#greenBar)"/>
+  <text x="460" y="300" class="mono" font-size="12.5" font-weight="700" fill="#34D399">30/30 (100%)</text>
+  <text x="242" y="314" class="mono" font-size="10" fill="#A7F3D0">0/30 -> 30/30 T1 &amp; T3 · 6.5–9.7 ms · 0.2 ms fast bypass</text>
+
+  <!-- Row 4: 1 KB Neural-Veto Write-Intent -->
+  <rect x="44" y="326" width="530" height="38" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
+  <text x="56" y="349" class="mono" font-size="12" font-weight="700" fill="#38BDF8">1 KB Write-Intent + Neural Veto:</text>
+  <text x="306" y="349" class="mono" font-size="12" font-weight="700" fill="#34D399">80.0% 3-band · 253 ns · 0/40 inj</text>
+
+  <!-- ====================================================================== -->
+  <!-- PANEL 2 (TOP-RIGHT): LIVE MULTI-LAB FRONTIER API PROOFS (100% ZDR)     -->
+  <!-- ====================================================================== -->
+  <rect x="610" y="114" width="562" height="262" rx="12" fill="#131B2B" stroke="#263248" stroke-width="1.2"/>
+  <text x="630" y="142" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">2. Live Multi-Lab Frontier API Showdowns (852 ZDR Calls, 5 Labs)</text>
+  <text x="630" y="161" class="sans" font-size="12" fill="#94A3B8">Claude Opus/Haiku 5.x · GPT-6.3-Astra · Gemini 4 Neon · DeepSeek V4.1 · Qwen4-Max</text>
+
+  <!-- Sub-block A: v1.8/v2.0 Live Multi-Lab Proof -->
+  <rect x="628" y="176" width="526" height="92" rx="8" fill="#0F2622" stroke="#10B981" stroke-width="1.1"/>
+  <text x="642" y="196" class="sans" font-size="12.5" font-weight="700" fill="#34D399">Live save/resume + Adaptive 2..5-Hop + [conflict] (168 ZDR Calls)</text>
+  <text x="642" y="216" class="mono" font-size="11.5" fill="#ECFDF5">save/resume:   -92.9% to -93.7% tokens · 10.0x–11.2x cheaper · 0% stale</text>
+  <text x="642" y="236" class="mono" font-size="11.5" fill="#38BDF8">Adaptive Hops: 6.7% (1-hop) -> 80.0–86.7% (+73 to +80 pp, 0.24 ms hook)</text>
+  <text x="642" y="256" class="mono" font-size="11.5" fill="#A7F3D0">Conflicts:     0/6 (0%) -> 6/6 (100% disclosed) · 40/40 live pytest</text>
+
+  <!-- Sub-block B: Cost Arbitrage Across Code, Bio & Finance -->
+  <rect x="628" y="276" width="526" height="88" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
+  <text x="642" y="296" class="sans" font-size="12.5" font-weight="700" fill="#38BDF8">Frontier Tier Arbitrage — Code, Finance &amp; Wet-Lab Biology (564 Calls)</text>
+  <text x="642" y="317" class="sans" font-size="12" fill="#ECFDF5">Haiku 5.5 + .engram (Bio/Fin)</text>
+  <rect x="832" y="306" width="170" height="14" rx="4" fill="#1F2937"/>
+  <rect x="832" y="306" width="159" height="14" rx="4" fill="url(#greenBar)"/>
+  <text x="1010" y="318" class="mono" font-size="11.5" font-weight="700" fill="#34D399">93.8% (58x cut)</text>
+  <text x="642" y="338" class="sans" font-size="12" fill="#CBD5E1">Opus 5.6 + BM25 (Bio/Fin)</text>
+  <rect x="832" y="327" width="170" height="14" rx="4" fill="#1F2937"/>
+  <rect x="832" y="327" width="96" height="14" rx="4" fill="url(#roseBar)"/>
+  <text x="1010" y="339" class="mono" font-size="11.5" font-weight="600" fill="#FDA4AF">56.2% (stale!)</text>
+  <text x="642" y="356" class="mono" font-size="10.5" fill="#FDE68A">Code urllib3: DeepSeek Flash+.engram (65%) beat GPT-6.3+BM25 (40%) at 132x lower cost</text>
+
+  <!-- ====================================================================== -->
+  <!-- PANEL 3 (BOTTOM-LEFT): CROSS-OS HARDWARE SPEED & 100K/250K SCALE       -->
+  <!-- ====================================================================== -->
+  <rect x="28" y="392" width="562" height="248" rx="12" fill="#131B2B" stroke="#263248" stroke-width="1.2"/>
+  <text x="48" y="420" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">3. Cross-OS C11 Speed: Apple M1 NEON, x86_64 AVX2 &amp; Pi 4 (0% GPU)</text>
+  <text x="48" y="439" class="sans" font-size="12" fill="#94A3B8">Pure-C11 mmap + embeddable libengram.so C ABI + drop-in Python ctypes &amp; Node v22 MCP</text>
+
+  <!-- M1 TTFT & NEON IVF -->
+  <rect x="46" y="452" width="526" height="72" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
+  <text x="60" y="471" class="sans" font-size="12.5" font-weight="700" fill="#38BDF8">Apple Silicon M1 Air (8 GB) — 500K ExFAT 2.00 µs · 34.3x Workday TTFT</text>
+  <text x="60" y="492" class="mono" font-size="11.5" fill="#94A3B8">Full Context</text>
+  <rect x="152" y="481" width="320" height="12" rx="4" fill="url(#roseBar)"/>
+  <text x="480" y="492" class="mono" font-size="12" font-weight="700" fill="#FB7185">55.2 s</text>
+  <text x="60" y="512" class="mono" font-size="11.5" fill="#34D399">.engram Hook</text>
+  <rect x="152" y="501" width="12" height="12" rx="3" fill="url(#greenBar)"/>
+  <text x="172" y="512" class="mono" font-size="12" font-weight="700" fill="#34D399">0.91 s (60.4x TTFT) · +50 pp map · 10.5M+ ASan+UBSan fuzz</text>
+
+  <!-- 3 Hardware Metric Cards -->
+  <rect x="46" y="534" width="168" height="90" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
+  <text x="58" y="554" class="mono" font-size="11" fill="#38BDF8">100K INT8 IVF (x86)</text>
+  <text x="58" y="581" class="mono" font-size="22" font-weight="800" fill="#34D399">0.29 ms</text>
+  <text x="58" y="599" class="mono" font-size="10.5" fill="#94A3B8">100% R@1 &amp; R@3</text>
+  <text x="58" y="613" class="mono" font-size="10.5" fill="#94A3B8">M1 NEON: 44 µs</text>
+
+  <rect x="225" y="534" width="168" height="90" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
+  <text x="237" y="554" class="mono" font-size="11" fill="#38BDF8">C ABI &amp; PYTHON SDK</text>
+  <text x="237" y="581" class="mono" font-size="22" font-weight="800" fill="#34D399">1.97 µs</text>
+  <text x="237" y="599" class="mono" font-size="10.5" fill="#94A3B8">50K C ABI: 3.05 µs</text>
+  <text x="237" y="613" class="mono" font-size="10.5" fill="#94A3B8">250K scale: 7.39 µs</text>
+
+  <rect x="404" y="534" width="168" height="90" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
+  <text x="416" y="554" class="mono" font-size="11" fill="#38BDF8">RASPBERRY PI 4</text>
+  <text x="416" y="581" class="mono" font-size="22" font-weight="800" fill="#38BDF8">66 KiB</text>
+  <text x="416" y="599" class="mono" font-size="10.5" fill="#94A3B8">21.1 ms cold @ 10K</text>
+  <text x="416" y="613" class="mono" font-size="10.5" fill="#94A3B8">0% GPU · ARMv8</text>
+
+  <!-- ====================================================================== -->
+  <!-- PANEL 4 (BOTTOM-RIGHT): SELF-HEALING HYGIENE, SECURITY & CRASH PROOF   -->
+  <!-- ====================================================================== -->
+  <rect x="610" y="392" width="562" height="248" rx="12" fill="#131B2B" stroke="#263248" stroke-width="1.2"/>
+  <text x="630" y="420" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">4. Self-Healing Hygiene, Zero-Trust Security &amp; Crash Proof</text>
+  <text x="630" y="439" class="sans" font-size="12" fill="#94A3B8">0 warnings across ISO-C11 -pedantic-errors, -fanalyzer, Win32/MSVC &amp; ASan/UBSan</text>
+
+  <!-- 2x3 Proof Badges -->
+  <rect x="628" y="452" width="256" height="52" rx="8" fill="#0F2622" stroke="#10B981" stroke-width="1"/>
+  <text x="640" y="472" class="mono" font-size="12" font-weight="700" fill="#34D399">engram setup &amp; Drag-Drop</text>
+  <text x="640" y="491" class="mono" font-size="10.5" fill="#A7F3D0">1.3ms setup · 15/15 drop · doctor --fix</text>
+
+  <rect x="898" y="452" width="256" height="52" rx="8" fill="#0F172A" stroke="#1E293B"/>
+  <text x="910" y="472" class="mono" font-size="12" font-weight="700" fill="#34D399">60/60 MCP + 120/120 ZT</text>
+  <text x="910" y="491" class="mono" font-size="10.5" fill="#94A3B8">live --model 0 KiB · 4T 10K · secure_zero</text>
+
+  <rect x="628" y="512" width="256" height="52" rx="8" fill="#0F172A" stroke="#1E293B"/>
+  <text x="640" y="532" class="mono" font-size="12" font-weight="700" fill="#38BDF8">Ed25519 + 32/32 Org RBAC</text>
+  <text x="640" y="551" class="mono" font-size="10.5" fill="#94A3B8">50/50 mid-chain · 90/90 exact-CID</text>
+
+  <rect x="898" y="512" width="256" height="52" rx="8" fill="#0F172A" stroke="#1E293B"/>
+  <text x="910" y="532" class="mono" font-size="12" font-weight="700" fill="#38BDF8">SOC2 Audit &amp; 25-Repo GDPR</text>
+  <text x="910" y="551" class="mono" font-size="10.5" fill="#94A3B8">50K in 72 ms · 0 B surviving raw/voc</text>
+
+  <rect x="628" y="572" width="256" height="52" rx="8" fill="#0F172A" stroke="#1E293B"/>
+  <text x="640" y="592" class="mono" font-size="12" font-weight="700" fill="#34D399">32-Proc + 30x SIGKILL Safe</text>
+  <text x="640" y="611" class="mono" font-size="10.5" fill="#94A3B8">0 corrupt · 0 resurrected · 0 leaks</text>
+
+  <rect x="898" y="572" width="256" height="52" rx="8" fill="#0F172A" stroke="#1E293B"/>
+  <text x="910" y="592" class="mono" font-size="12" font-weight="700" fill="#34D399">40/40 Y2038 &amp; 50/50 Import</text>
+  <text x="910" y="611" class="mono" font-size="10.5" fill="#94A3B8">30/30 RO Docker · 6/6 repro SHA-256</text>
+
+  <!-- Footer -->
+  <text x="28" y="674" class="mono" font-size="12" fill="#94A3B8">github.com/DotEngram/engram  ·  dotengram.com  ·  <tspan fill="#34D399" font-weight="700">sh benchmarks/reproduce.sh</tspan>  ·  <tspan fill="#F8FAFC" font-weight="700">C11 · Python · Node · MCP</tspan></text>
+  <text x="1172" y="674" text-anchor="end" class="mono" font-size="12" fill="#64748B">MIT Open Core · huggingface.co/DotEngram</text>
+</svg>

@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0",
+  "project": "DotEngram",
+  "homepage": "https://dotengram.com",
+  "repository": "https://github.com/DotEngram/engram",
+  "models": [
+    {
+      "id": "engram-1",
+      "display_name": "engram-1 (English Default, 19.7 MiB)",
+      "default": true,
+      "license": "apache-2.0",
+      "languages": ["en"],
+      "filename": "engram-1.engram.model",
+      "url": "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.engram.model",
+      "bytes": 20672276,
+      "sha256": "5eab88b7d4c114fc716df5021b73214af18b91e62de4ded99d31c6ac4ad08ba6",
+      "write_intent_head": {
+        "filename": "engram-1.wi.bin",
+        "url": "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.wi.bin",
+        "bytes": 1028,
+        "sha256": "93ba51f7d4d966fc17f9af7c38993e599102c97f048042ae0a66f0cb3116332c"
+      }
+    },
+    {
+      "id": "engram-1-multilingual",
+      "display_name": "engram-1-multilingual (14 Languages incl. India & China, 67.8 MiB)",
+      "default": false,
+      "license": "apache-2.0",
+      "languages": ["en", "zh-CN", "zh-TW", "hi", "hi-Latn", "ta", "bn", "te", "es", "de", "fr", "ro", "ja", "pt", "ar"],
+      "filename": "engram-1-multilingual.engram.model",
+      "url": "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/engram-1-multilingual.engram.model",
+      "bytes": 71064508,
+      "sha256": "bff7d6679c57d02257e760c82dff3e8113b966f0b11c746d763e552ae67d8eeb",
+      "write_intent_head": {
+        "filename": "engram-1-multilingual.wi.bin",
+        "url": "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/engram-1-multilingual.wi.bin",
+        "bytes": 1028,
+        "sha256": "c462e8454770bd8c9346d5977273b0dbf1d30258bc2686cc545a9243c3ed237e"
+      }
+    }
+  ]
+}

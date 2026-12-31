@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dotengram"
+version = "2.4.0"
+description = "Swappable single-file C11 memory cartridges for AI agents — zero-dependency Python ctypes (ABI v8) and CLI SDK"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "DotEngram", email = "dev@dotengram.com" }]
+requires-python = ">=3.9"
+keywords = ["engram", "dotengram", "llm-memory", "ai-agents", "mcp", "rag", "c11"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "Programming Language :: C",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://dotengram.com"
+Repository = "https://github.com/DotEngram/engram"
+Issues = "https://github.com/DotEngram/engram/issues"
+Models = "https://huggingface.co/DotEngram/engram-1"
+MultilingualModels = "https://huggingface.co/DotEngram/engram-1-multilingual"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["dotengram*"]

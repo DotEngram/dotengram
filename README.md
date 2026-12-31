@@ -1,0 +1,77 @@
+# DotEngram
+
+**One `.engram` file gives Claude, ChatGPT, Gemini, and Cursor a single shared memory — automatically, on every prompt, with no bloated `CLAUDE.md`.**
+
+Stop copy-pasting project rules between AI tools like a human API. Drop one portable `.engram` memory cartridge into your repo and every agent stays in sync locally, in under a millisecond, with **zero cloud lock-in**.
+
+---
+
+## Install & Run (30 seconds)
+
+```bash
+curl -fsSL https://dotengram.com/install.sh | sh
+engram setup
+```
+
+That's it. `engram setup` imports your existing `CLAUDE.md` / `AGENTS.md` / `.cursorrules` / `README.md`, builds `.engram/project.engram`, and wires automatic memory hooks for **Claude Code**, **Codex**, **Gemini**, **Cursor**, and **T3 Code**.
+
+*(Prefer Homebrew? `brew install DotEngram/tap/engram`)*
+
+---
+
+## How It Works (Effortless by Default)
+
+1. **Fires automatically on every prompt** — No commands to remember. When your prompt needs a project rule, legal policy, or past decision, DotEngram injects *only* the exact relevant memories (`~24` tokens instead of dumping a massive `CLAUDE.md`). When your prompt is off-topic, it injects **0 tokens**.
+2. **Drag-and-drop memory cartridges** — Drop any `.engram` file (a teammate's onboarding pack, a compliance policy, or your personal `~/.engram/me.engram` preferences) into `.engram/` and your AI immediately knows it. Delete the file and it immediately forgets.
+3. **Shared across every AI you use** — Claude, ChatGPT/Codex, Gemini, Cursor, and T3 Code all read and write the exact same local `.engram` file.
+4. **Never goes stale, never locks you in** — Rules automatically supersede old versions, expire on schedule, flag contradictions with `[⚠️ conflict]`, and export back to plain Markdown or JSONL anytime (`engram export`).
+
+---
+
+## Optional Local AI Models
+
+DotEngram works out of the box with **zero model download**. For messy slang, typos, voice transcripts, or 14-language teams, pull one tiny local model (runs on CPU, no GPU required):
+
+```bash
+# English (19.7 MB)
+engram model pull engram-1
+
+# 14 Languages: EN, ZH-CN, ZH-TW, HI, Hinglish, TA, BN, TE, ES, DE, FR, RO, JA, PT, AR (67.8 MB)
+engram model pull engram-1-multilingual
+```
+
+---
+
+## Why Cartridges Beat `CLAUDE.md`
+
+Tested on a real-world **25,279-rule** multinational monorepo (`132` unseen queries across 10+ languages, vague intern typos, legal date cliffs, and unanswerable traps):
+
+| Approach | Answerable Recall | Must-Abstain (Silence) | Stale / Wrong-Scope Leaks | Tokens Sent Per Turn |
+| :--- | :---: | :---: | :---: | ---: |
+| **Raw `CLAUDE.md` (Full)** | Overflows `1M` context | `0 / 19` | All expired rules exposed | `1,227,092` |
+| **Raw `CLAUDE.md` (Top 500 lines)** | `1.8%` (`2 / 113`) | `0 / 19` | `72` invalid rows in top 500 | `22,967` |
+| **Keyword `grep` on `CLAUDE.md`** | `53.1%` (`60 / 113`) | `3 / 19` | `36` leaked responses | `82` *(up to `192K` uncut)* |
+| **DotEngram + `engram-1`** | **`90.3%` (`102 / 113`)** | **`14 / 19`** | **`0`** | **`24` (`51,500×` smaller)** |
+
+---
+
+## Everyday Commands
+
+```bash
+engram setup                              # One-time automatic setup for your repo
+engram remember --key auth --text "..."   # Save a rule (updates & checks conflicts)
+engram forget --key auth                  # Permanently remove a rule
+engram save                               # Compact current session context for a fresh chat
+engram inspect team.engram                # Check any cartridge safely before trusting it
+engram diff old.engram new.engram         # See exact rule & metadata changes in a PR
+engram export project.engram --format md  # Export back to plain Markdown anytime
+```
+
+---
+
+## Deep Dive
+
+- [Architecture, Security, CLI Reference & Full Benchmarks](docs/TECHNICAL.md)
+- [Integrations (Claude Code, Codex, Gemini, Cursor, T3 Code, Python, Node)](integrations/README.md)
+- [Security Policy](SECURITY.md) · [License (MIT)](LICENSE)
+- Website: [dotengram.com](https://dotengram.com) · Models: [huggingface.co/DotEngram](https://huggingface.co/DotEngram)

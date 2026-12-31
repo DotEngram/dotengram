@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Drop-in `.git/hooks/post-commit` for `< 5 ms` incremental `.engram` architecture mapping.
+# Install: cp integrations/harnesses/git-hooks/post-commit .git/hooks/post-commit && chmod +x .git/hooks/post-commit
+set -euo pipefail
+
+if ! command -v engram >/dev/null 2>&1; then
+  exit 0
+fi
+
+if [ ! -d ".engram" ]; then
+  exit 0
+fi
+
+CHANGED="$(git diff-tree --root --no-commit-id --name-only -r HEAD 2>/dev/null | paste -sd ',' - || true)"
+if [ -z "$CHANGED" ]; then
+  exit 0
+fi
+
+engram map . .engram/blocks.jsonl --changed-files "$CHANGED" --compile .engram/project.engram >/dev/null 2>&1 || true

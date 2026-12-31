@@ -1,0 +1,38 @@
+{
+  "name": "dotengram",
+  "version": "2.4.0",
+  "description": "Swappable single-file C11 memory cartridges for AI agents — zero-dependency Node.js ESM SDK, live MCP client, and CLI wrapper",
+  "type": "module",
+  "license": "MIT",
+  "author": "DotEngram <dev@dotengram.com>",
+  "homepage": "https://dotengram.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DotEngram/engram.git"
+  },
+  "bugs": {
+    "url": "https://github.com/DotEngram/engram/issues"
+  },
+  "keywords": [
+    "engram",
+    "dotengram",
+    "ai-agents",
+    "llm-memory",
+    "mcp",
+    "claude-code",
+    "cursor",
+    "rag",
+    "c11"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "main": "./engram.mjs",
+  "exports": {
+    ".": "./engram.mjs"
+  },
+  "files": [
+    "engram.mjs",
+    "README.md"
+  ]
+}

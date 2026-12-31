@@ -1,0 +1,25 @@
+# Official Homebrew Formula for DotEngram (`github.com/DotEngram/homebrew-tap`)
+# Install: brew install DotEngram/tap/engram
+class Engram < Formula
+  desc "Swappable single-file C11 memory cartridges for AI agents (zero Python, zero daemon)"
+  homepage "https://dotengram.com"
+  url "https://github.com/DotEngram/engram/archive/refs/tags/v2.4.0.tar.gz"
+  sha256 "REPLACE_WITH_RELEASE_TARBALL_SHA256"
+  license "MIT"
+  head "https://github.com/DotEngram/engram.git", branch: "main"
+
+  def install
+    system "make", "portable", "CC=#{ENV.cc}"
+    bin.install "engram"
+    lib.install shared_library("libengram")
+    include.install "include/engram.h"
+  end
+
+  test do
+    assert_match "engram 2.4.0-c11", shell_output("#{bin}/engram --version")
+    assert_match '"all_pass":true', shell_output("#{bin}/engram security-selftest")
+    assert_match '"all_pass":true', shell_output("#{bin}/engram ed25519-selftest")
+    assert_match '"sha256_nist":true', shell_output("#{bin}/engram audit-selftest")
+    assert_match '"dry_run":true', shell_output("#{bin}/engram setup --dir #{testpath} --dry-run --json")
+  end
+end
