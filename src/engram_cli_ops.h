@@ -2413,6 +2413,24 @@ static int compile_jsonl_internal_ex(
         if (kvec_cache_path && kvec_cache_path[0]) {
             use_cache = engram_kvcache_load(kvec_cache_path, proj_dim, &kvc);
         }
+        /* Bind embedding cache key to the FULL model file SHA-256 (identical 80-byte headers across fine-tunes must never collide!) */
+        uint8_t model_sha[32];
+        int has_model_sha = 0;
+        if (use_cache && has_egb1 && egb1_model_path && egb1_model_path[0]) {
+            FILE *mf = fopen(egb1_model_path, "rb");
+            if (mf) {
+                EngramSha256Ctx mctx;
+                engram_sha256_init(&mctx);
+                uint8_t mbuf[32768];
+                size_t mr;
+                while ((mr = fread(mbuf, 1u, sizeof(mbuf), mf)) > 0u) {
+                    engram_sha256_update(&mctx, mbuf, mr);
+                }
+                engram_sha256_final(&mctx, model_sha);
+                fclose(mf);
+                has_model_sha = 1;
+            }
+        }
         float fvec[ENGRAM_KVEC_Q8_DIM_MAX];
         uint8_t qslot[sizeof(float) + ENGRAM_KVEC_Q8_DIM_MAX];
         for (size_t s = 0; s < n_act; ++s) {
@@ -2423,7 +2441,8 @@ static int compile_jsonl_internal_ex(
             if (use_cache) {
                 EngramSha256Ctx sctx;
                 engram_sha256_init(&sctx);
-                if (has_egb1) engram_sha256_update(&sctx, (const uint8_t *)&compile_bm.hdr, sizeof(compile_bm.hdr));
+                if (has_model_sha) engram_sha256_update(&sctx, model_sha, sizeof(model_sha));
+                else if (has_egb1) engram_sha256_update(&sctx, (const uint8_t *)&compile_bm.hdr, sizeof(compile_bm.hdr));
                 engram_sha256_update(&sctx, (const uint8_t *)txt, tl);
                 engram_sha256_final(&sctx, sha);
                 ce = engram_kvcache_get(&kvc, sha);
@@ -5360,6 +5379,13 @@ static int cart_egb_hybrid_search_ex_c11(
                                    (top_ehcnt >= 2 && top_cov[0] >= 0.25f && top_lscore >= nfloor * 1.25f) ||
                                    (top_ehcnt >= 3 && top_lscore >= nfloor * 1.50f) ||
                                    (top_ehcnt >= 2 && top_cov[0] >= 0.55f && top_lscore >= 2.0f);
+                } else if (n_elig < 1000u) {
+                    /* Small/medium cartridges (32..999 slots): never let a single accidental word
+                     * (e.g. "pi", "training", "chicken") override neural abstention! Require an exact
+                     * identifier OR multi-term lexical grounding with solid coverage. */
+                    lex_grounded = (top_cid[0] != 0) ||
+                                   (top_ehcnt >= 2 && top_cov[0] >= 0.25f && top_lscore >= nfloor * 1.25f) ||
+                                   (top_ehcnt >= 3 && top_cov[0] >= 0.18f && top_lscore >= nfloor * 1.50f);
                 } else if (!small_single_short) {
                     int has_exact_or_strong_typo = (top_ehcnt >= 1) ||
                                                    (top_hcnt >= 2 && top_cov[0] >= 0.35f && z0 >= 2.2f);
@@ -5367,15 +5393,14 @@ static int cart_egb_hybrid_search_ex_c11(
                                    (has_exact_or_strong_typo &&
                                     ((top_cov[0] >= 0.55f && top_lscore >= 2.0f) ||
                                      (top_cov[0] >= 0.90f && top_lscore >= 0.8f) ||
-                                     (n_elig < 1000u && top_ehcnt >= 2 && top_cov[0] >= 0.14f && top_lscore >= nfloor * 1.25f && z0 >= ev_z * 0.75f) ||
                                      (top_hcnt >= 2 && top_cov[0] >= 0.18f && top_lscore >= nfloor * 1.85f && z0 >= 2.0f) ||
                                      (top_hcnt >= 2 && top_cov[0] >= 0.18f && top_lscore >= nfloor * 2.50f && z0 >= 0.5f) ||
                                      (top_cov[0] >= 0.18f && top_lscore >= nfloor * 3.50f && z0 >= 0.5f)));
                 }
-                /* Peak-sharpness gate: if a fuzzy/compound query produces a sharp #1 spike well above
-                 * both background noise AND #3 (unlike flat casual chat!), trust the 20M peak! */
-                int sharp_typo_peak = (!is_long_haystack && n_elig < 1000u && top_hcnt >= 1 &&
-                                       z0 >= 2.40f && exc0 >= 0.105f && gap_z >= 0.75f);
+                /* Peak-sharpness rescue: ONLY when genuine fuzzy/compound-split evidence occurred
+                 * (`top_hcnt > top_ehcnt`) AND raw cosine clears a sane floor (`c0 >= 0.23f`). */
+                int sharp_typo_peak = (!is_long_haystack && n_elig < 1000u && top_hcnt > top_ehcnt &&
+                                       c0 >= 0.23f && z0 >= 2.40f && exc0 >= 0.105f && gap_z >= 0.75f);
                 if (!lex_grounded && !sharp_typo_peak) {
                     float small_c_floor = is_egb2 ? 0.680f : 0.580f;
                     float mid_c_floor   = is_egb2 ? 0.640f : 0.550f;
@@ -5779,6 +5804,10 @@ static int cmd_enrich_cli(
         n_top = hres.n;
         for (int i = 0; i < n_top && i < 3; ++i) top3[i] = hres.ids[i];
         top_score = (n_top > 0) ? hres.scores[0] : 0.0f;
+        if (hres.has_qvec) {
+            memcpy(qvec_buf, hres.qvec, sizeof(qvec_buf));
+            has_qvec = 1;
+        }
         engram_clean_sloppy_prompt(best_win[0] ? best_win : san, hy, sizeof(hy));
     } else if (weights_path && weights_path[0] && tok_path && tok_path[0]) {
         int had_w = 0, had_u = 0, sempty = 0;
@@ -5995,8 +6024,14 @@ static int cmd_enrich_cli(
     if (wi_enabled && !br.blocked) {
         EngramWriteIntentHead wi_head;
         memset(&wi_head, 0, sizeof(wi_head));
-        if (wi_head_path && wi_head_path[0]) {
-            (void)engram_wi_head_load_file(wi_head_path, &wi_head);
+        char auto_wi[1088];
+        const char *use_wi_path = (wi_head_path && wi_head_path[0]) ? wi_head_path : NULL;
+        if (!use_wi_path && is_egb1_model && weights_path && weights_path[0] &&
+            engram_find_sibling_wi_head(weights_path, auto_wi, sizeof(auto_wi))) {
+            use_wi_path = auto_wi;
+        }
+        if (use_wi_path) {
+            (void)engram_wi_head_load_file(use_wi_path, &wi_head);
         }
         wir = engram_write_intent_eval(
             best_win[0] ? best_win : san, 1,

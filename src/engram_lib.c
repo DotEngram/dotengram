@@ -1820,6 +1820,8 @@ ENGRAM_API int engram_enrich_with_model(
                     int lex_grounded = 0;
                     if (plan.is_long_unstructured && !is_q) {
                         lex_grounded = (top_cid != 0) || (top_ehc >= 2 && top_lb >= cart_handle->noise.noise_floor * 1.25f);
+                    } else if (n_elig < 1000u) {
+                        lex_grounded = (top_cid != 0) || (top_ehc >= 2 && top_lb >= cart_handle->noise.noise_floor * 1.25f);
                     } else if (!small_single_short) {
                         lex_grounded = (top_cid != 0) || (top_ehc >= 1 && top_lb >= cart_handle->noise.noise_floor * 1.5f);
                     }
@@ -1827,8 +1829,8 @@ ENGRAM_API int engram_enrich_with_model(
                     float mid_c_floor   = is_egb2 ? 0.640f : 0.550f;
                     float cos_gap = (wn >= 3) ? (w_cos[0] - w_cos[2])
                                   : ((wn >= 2) ? (w_cos[0] - w_cos[1]) : 0.0f);
-                    int sharp_peak = (!plan.is_long_unstructured && n_elig < 1000u && top_ehc >= 1 &&
-                                      z0 >= 2.40f && exc0 >= 0.105f && (cos_gap / sd) >= 0.75f);
+                    int sharp_peak = (!plan.is_long_unstructured && n_elig < 1000u && top_ehc >= 2 &&
+                                      c0 >= 0.23f && z0 >= 2.40f && exc0 >= 0.105f && (cos_gap / sd) >= 0.75f);
                     if (!lex_grounded && !sharp_peak &&
                         ((z0 < ev_z + 0.10f && exc0 < 0.225f) ||
                          (exc0 < 0.200f && c0 < mid_c_floor) ||

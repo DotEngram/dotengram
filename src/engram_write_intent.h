@@ -238,11 +238,14 @@ static inline EngramWriteIntentResult engram_write_intent_eval(
         }
     }
 
-    /* 2. Pure-C11 3-band fast-path scoring */
+    /* 2. Pure-C11 3-band fast-path scoring (question suppression always enforced!) */
     float lex_score = 0.04f;
     const char *lex_reason = "no_write_intent";
     int is_bord = (!has_explicit_prefix && !is_question && engram_wi_borderline_cue(low, llen));
-    if (is_bord) {
+    if (is_question) {
+        lex_score = 0.04f;
+        lex_reason = "question_suppressed";
+    } else if (is_bord) {
         /* Tentative/hedged phrasing ALWAYS lands in Band 1 (0.45..0.79) for user confirmation! */
         lex_score = 0.62f;
         lex_reason = "borderline_tentative_cue";
@@ -251,7 +254,7 @@ static inline EngramWriteIntentResult engram_write_intent_eval(
         if (cd.should_capture) {
             lex_score = 0.94f;
             lex_reason = cd.matched_cue[0] ? cd.matched_cue : "standing_rule_cue";
-        } else if (!is_question && engram_wi_extra_decision_cue(low, llen)) {
+        } else if (engram_wi_extra_decision_cue(low, llen)) {
             lex_score = 0.88f;
             lex_reason = "decision_cue";
         }
@@ -259,24 +262,34 @@ static inline EngramWriteIntentResult engram_write_intent_eval(
 
     /*
      * 3. Optional 1 KB linear head fusion (`sigmoid(dot(q_vec, w) + bias)`, < 0.5 us!)
-     *    Security-and-speech-gated noisy-OR / max-promotion fusion (fixes G3 math-cap bug
-     *    where `0.35*0.04 + 0.65*hp <= 0.664` made neural-only imperatives unable to cross 0.80!).
-     *    Note: `engram_sec.h`, log/code paste, and speech-negative guards ALREADY returned < 0.15 above.
+     *    Security-and-speech-gated fusion:
+     *      - Questions never auto-save even if neural head fires high.
+     *      - Neural veto (`hp < 0.35`) blocks stealth prompt injections even if a lexical prefix (`rule:`) matched!
+     *      - Lexical auto-promotion (`lex_score >= 0.80`) requires neural corroboration (`hp >= 0.50`);
+     *        when `0.35 <= hp < 0.50`, downgrade safely to Band 1 confirmation instead of auto-saving.
      */
     float final_score = lex_score;
     if (head && head->enabled && q_vec && q_dim == ENGRAM_WI_DIM) {
         float hp = engram_wi_head_score(head, q_vec, q_dim);
         res.used_head = 1;
         if (is_question) {
-            /* Questions never auto-save even if neural head fires high */
             final_score = 0.14f * hp;
-        } else if (hp < 0.20f) {
-            /* G5 Neural Veto: high-confidence negative neural head vetoes stealth prompt injections / false positives! */
+            lex_reason = "question_suppressed";
+        } else if (hp < 0.35f) {
+            /* Neural veto: prevents stealth prompt injections (`rule: ...`) from auto-saving! */
             final_score = 0.50f * hp;
             lex_reason = "neural_head_veto";
         } else if (lex_score >= 0.80f) {
-            float avg = 0.50f * lex_score + 0.50f * hp;
-            final_score = (avg > lex_score) ? avg : lex_score;
+            if (hp < 0.50f) {
+                float csc = 0.50f * lex_score + 0.50f * hp;
+                if (csc < 0.48f) csc = 0.48f;
+                if (csc > 0.76f) csc = 0.76f;
+                final_score = csc;
+                lex_reason = "lexical_uncorroborated_confirm";
+            } else {
+                float avg = 0.50f * lex_score + 0.50f * hp;
+                final_score = (avg > lex_score) ? avg : lex_score;
+            }
         } else if (is_bord) {
             float bsc = 0.70f * lex_score + 0.30f * hp;
             if (bsc < 0.48f) bsc = 0.52f;
