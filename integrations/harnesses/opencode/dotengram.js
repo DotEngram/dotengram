@@ -4,15 +4,19 @@
  * Drop this file into `~/.config/opencode/plugins/dotengram.js` (global)
  * or `.opencode/plugins/dotengram.js` (per project).
  *
- * - Runs automatically before every prompt (zero tool calls, ~3 ms local)
- * - Auto-discovers `.engram/project.engram` (or `~/.engram/me.engram`)
- * - Shows a muted 1-line recall footer by default (`ENGRAM_VISIBLE=0` for silent mode)
+ * - Auto-recalls relevant memories before every turn (~3 ms; 0 tokens off-topic)
+ * - 3-band write-intent:
+ *     * >= 0.80 clear directive: auto-saves directly via `engram capture-hook`
+ *       (speech-hardened & injection-filtered; opt-out via ENGRAM_AUTO_SAVE=0)
+ *     * 0.45-0.79 borderline: injects a brief Memory Nudge so the agent can clean up & save
+ * - Shows a muted 1-line status footer by default (`ENGRAM_VISIBLE=0` for silent mode)
+ * - 100% local: zero network calls, zero telemetry, zero prompt logging
  * - Fails open cleanly so it can never block a turn
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const ENGRAM_BIN = process.env.ENGRAM_BIN || "engram";
 const promptCache = new Map();
@@ -33,9 +37,10 @@ function findModel(cwd) {
     return process.env.ENGRAM_MODEL;
   }
   const candidates = [
+    join(cwd || process.cwd(), ".engram", "engram-1-multilingual.engram.model"),
     join(cwd || process.cwd(), ".engram", "engram-1.engram.model"),
+    join(homedir(), ".engram", "models", "engram-1-multilingual.engram.model"),
     join(homedir(), ".engram", "models", "engram-1.engram.model"),
-    join(homedir(), ".engram", "engram-1.engram.model"),
   ];
   return candidates.find((p) => existsSync(p)) || null;
 }
@@ -61,9 +66,29 @@ function extractLastUserText(messages) {
   return "";
 }
 
+function tryAutoCapture(cart, prompt, env) {
+  const jsonl = join(dirname(cart), basename(cart) === "me.engram" ? "me.jsonl" : "blocks.jsonl");
+  const proc = spawnSync(
+    ENGRAM_BIN,
+    ["capture-hook", "--jsonl", jsonl, "--cart", cart],
+    {
+      input: JSON.stringify({ user_message: prompt }),
+      encoding: "utf8",
+      timeout: 3000,
+      env,
+    },
+  );
+  if (proc.status !== 0 || !proc.stdout || !proc.stdout.trim()) return null;
+  try {
+    return JSON.parse(proc.stdout);
+  } catch {
+    return null;
+  }
+}
+
 function enrichPrompt(prompt, cwd) {
   const clean = (prompt || "").trim();
-  if (clean.length < 3) return null;
+  if (clean.length < 3 || clean.startsWith("Generate a title")) return null;
 
   const cart = findCartridge(cwd);
   if (!cart) return null;
@@ -73,14 +98,17 @@ function enrichPrompt(prompt, cwd) {
     return promptCache.get(cacheKey);
   }
 
-  const args = ["enrich", cart, clean, "--adaptive-k", "--write-intent"];
   const model = findModel(cwd);
+  const env = { ...process.env, OMP_NUM_THREADS: "2" };
+  if (model && !env.ENGRAM_MODEL) env.ENGRAM_MODEL = model;
+
+  const args = ["enrich", cart, clean, "--adaptive-k", "--write-intent"];
   if (model) args.push("--model", model);
 
   const proc = spawnSync(ENGRAM_BIN, args, {
     encoding: "utf8",
     timeout: 3000,
-    env: { ...process.env, OMP_NUM_THREADS: "2" },
+    env,
   });
 
   if (proc.status !== 0 || !proc.stdout || !proc.stdout.trim()) {
@@ -96,30 +124,59 @@ function enrichPrompt(prompt, cwd) {
 
   const blocks = Array.isArray(res.blocks) ? res.blocks : [];
   const badges = Array.isArray(res.conflict_badges) ? res.conflict_badges : [];
-  const nudge = (res.write_intent_nudge || "").trim();
-  const wallMs = Number(res.wall_ms || 0);
+  const wiScore = Number(res.write_intent_score || 0);
+  const wiNudge = Boolean(res.write_intent_nudge);
+  let wallMs = Number(res.wall_ms || 0);
   const toks = Number(res.total_tokens || 0);
 
-  if (blocks.length === 0 && !nudge) {
+  const autoSave = (process.env.ENGRAM_AUTO_SAVE ?? "1") !== "0";
+  let savedKey = "";
+  let nudgeText = "";
+  if (wiScore >= 0.8 && autoSave && clean.length <= 600) {
+    const cap = tryAutoCapture(cart, clean, env);
+    if (cap && cap.captured && !cap.blocked_sec) {
+      savedKey = String(cap.key || "memory");
+      wallMs += Number(cap.wall_ms || 0);
+    }
+  }
+  if (!savedKey && (wiNudge || wiScore >= 0.45)) {
+    nudgeText = `The user may have stated a persistent decision or preference (confidence ${wiScore.toFixed(2)}). If it should be remembered across threads, clean up any typos/context and save it via engram_remember.`;
+  }
+
+  if (blocks.length === 0 && !savedKey && !nudgeText) {
     promptCache.set(cacheKey, null);
     return null;
   }
 
   const visible = (process.env.ENGRAM_VISIBLE ?? "1") !== "0";
-  const noun = blocks.length === 1 ? "memory" : "memories";
-  const badgeLine = `● DotEngram · recalled ${blocks.length} ${noun} (${wallMs.toFixed(2)} ms, ${toks} tok)`;
-
-  const lines = ["[DotEngram Memory — auto-retrieved locally]"];
-  blocks.forEach((b, i) => {
-    const badge = i < badges.length && badges[i] ? `${badges[i]} ` : "";
-    lines.push(`- ${badge}${b}`);
-  });
-  if (nudge) {
-    lines.push(`[Memory Nudge] ${nudge}`);
+  const parts = [];
+  if (blocks.length > 0) {
+    const noun = blocks.length === 1 ? "memory" : "memories";
+    parts.push(`recalled ${blocks.length} ${noun}`);
   }
-  if (visible && blocks.length > 0) {
+  if (savedKey) {
+    parts.push(`saved 1 memory (${savedKey})`);
+  }
+  const detail = blocks.length > 0 ? `${wallMs.toFixed(2)} ms, ${toks} tok` : `${wallMs.toFixed(2)} ms`;
+  const badgeLine = parts.length > 0 ? `● DotEngram · ${parts.join(", ")} (${detail})` : "";
+
+  const lines = [];
+  if (blocks.length > 0) {
+    lines.push("[DotEngram Memory — auto-retrieved locally]");
+    blocks.forEach((b, i) => {
+      const badge = i < badges.length && badges[i] ? `${badges[i]} ` : "";
+      lines.push(`- ${badge}${b}`);
+    });
+  }
+  if (savedKey) {
+    lines.push(`[DotEngram Auto-Saved] Stored clear directive under key \`${savedKey}\`.`);
+  }
+  if (nudgeText) {
+    lines.push(`[DotEngram Memory Nudge] ${nudgeText}`);
+  }
+  if (visible && badgeLine) {
     lines.push(
-      `[Visibility: If you used any memory above, end your final reply with a blank line followed by this exact muted status line: \`*${badgeLine}*\`]`,
+      `[Visibility: If you used or saved any memory above, end your final reply with a blank line followed by this exact muted status line: \`*${badgeLine}*\`]`,
     );
   }
 
@@ -135,6 +192,7 @@ export default {
     if (!ctx?.session?.hook) return;
     await ctx.session.hook("context", async (turn) => {
       try {
+        if (turn?.agent === "title") return;
         const prompt = extractLastUserText(turn?.messages);
         if (!prompt) return;
 
@@ -144,11 +202,11 @@ export default {
         if (Array.isArray(turn.system) && turn.system.length > 0) {
           const first = turn.system[0];
           if (typeof first === "string") {
-            if (!first.includes("[DotEngram Memory")) {
+            if (!first.includes("[DotEngram")) {
               turn.system[0] = `${first}\n\n${mem}`;
             }
           } else if (first && typeof first.text === "string") {
-            if (!first.text.includes("[DotEngram Memory")) {
+            if (!first.text.includes("[DotEngram")) {
               turn.system[0] = { ...first, text: `${first.text}\n\n${mem}` };
             }
           }

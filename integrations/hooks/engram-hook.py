@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
-"""Universal DotEngram auto-fire hook for Claude Code, Codex (OpenAI), Gemini/Antigravity, and T3 Code.
-Reads hook JSON from stdin, locates `.engram/project.engram` in the workspace, runs `engram enrich`,
-and injects only relevant memories automatically (or `{}` on off-topic turns = 0 extra tokens).
-Always fails open (`{}`) so it can never block a turn.
+"""Universal DotEngram auto-fire hook for Claude Code, Codex, Gemini/Antigravity, and T3 Code.
+100% local: zero network calls, zero telemetry, zero prompt logging.
+- Auto-recalls relevant memories on every prompt (~3 ms; 0 tokens on off-topic turns).
+- 3-band write-intent:
+    * score >= 0.80 (clear directive): auto-saves directly via `engram capture-hook`
+      (speech-hardened, prompt-injection-filtered, opt-out via ENGRAM_AUTO_SAVE=0).
+    * 0.45 <= score < 0.80 (contextual/borderline): injects a brief Memory Nudge so
+      the agent can clean up typos/context and save via `engram_remember`.
+    * score < 0.45: zero writes, zero nudge.
+- Shows a sleek 1-line status footer when ENGRAM_VISIBLE != "0" (default ON).
+- Always fails open (`{}`) so it can never block a turn.
 """
 import json
 import os
@@ -34,6 +41,9 @@ def find_engram_bin() -> str:
 
 
 def find_cartridge(cwd: str) -> str:
+    env_cart = os.environ.get("ENGRAM_CARTRIDGE")
+    if env_cart and os.path.exists(env_cart):
+        return env_cart
     cur = Path(cwd).resolve()
     for parent in [cur] + list(cur.parents):
         cand = parent / ".engram" / "project.engram"
@@ -55,6 +65,28 @@ def find_model() -> str:
         if p.exists():
             return str(p)
     return ""
+
+
+def try_auto_capture(engram_bin: str, cart: str, prompt: str, env: dict) -> dict:
+    """Direct auto-save for clear standalone directives (speech-hardened & injection-filtered)."""
+    cart_p = Path(cart)
+    jsonl_p = cart_p.with_name("me.jsonl" if cart_p.name == "me.engram" else "blocks.jsonl")
+    if not jsonl_p.parent.is_dir():
+        return {}
+    try:
+        proc = subprocess.run(
+            [engram_bin, "capture-hook", "--jsonl", str(jsonl_p), "--cart", str(cart_p)],
+            input=json.dumps({"user_message": prompt}, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            env=env,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout)
+    except Exception:
+        pass
+    return {}
 
 
 def main() -> None:
@@ -87,14 +119,17 @@ def main() -> None:
         print("{}")
         return
 
-    cmd = [engram_bin, "enrich", cart, prompt, "--adaptive-k", "--write-intent"]
+    env = os.environ.copy()
+    env.setdefault("OMP_NUM_THREADS", "2")
     model = find_model()
+    if model:
+        env.setdefault("ENGRAM_MODEL", model)
+
+    cmd = [engram_bin, "enrich", cart, prompt, "--adaptive-k", "--write-intent"]
     if model:
         cmd += ["--model", model]
 
     try:
-        env = os.environ.copy()
-        env.setdefault("OMP_NUM_THREADS", "2")
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0, env=env)
         if proc.returncode != 0 or not proc.stdout.strip():
             print("{}")
@@ -106,36 +141,65 @@ def main() -> None:
 
     blocks = res.get("blocks") or []
     badges = res.get("conflict_badges") or []
-    nudge = (res.get("write_intent_nudge") or "").strip()
-    wall_ms = res.get("wall_ms", 0.0)
-    toks = res.get("total_tokens", 0)
-    if not blocks and not nudge:
+    wi_score = float(res.get("write_intent_score") or 0.0)
+    wi_nudge = bool(res.get("write_intent_nudge"))
+    wall_ms = float(res.get("wall_ms") or 0.0)
+    toks = int(res.get("total_tokens") or 0)
+
+    # 3-band write-intent: >=0.80 direct auto-save on clear directives; 0.45-0.79 agent nudge
+    auto_save_enabled = os.environ.get("ENGRAM_AUTO_SAVE", "1") != "0"
+    saved_key = ""
+    nudge_text = ""
+    if wi_score >= 0.80 and auto_save_enabled and len(prompt) <= 600:
+        cap = try_auto_capture(engram_bin, cart, prompt, env)
+        if cap.get("captured") and not cap.get("blocked_sec"):
+            saved_key = str(cap.get("key") or "memory")
+            wall_ms += float(cap.get("wall_ms") or 0.0)
+    if not saved_key and (wi_nudge or wi_score >= 0.45):
+        nudge_text = (
+            f"The user may have stated a persistent decision or preference (confidence {wi_score:.2f}). "
+            "If it should be remembered across threads, clean up any typos/context and save it via engram_remember."
+        )
+
+    if not blocks and not saved_key and not nudge_text:
         print("{}")
         return
 
     visible = os.environ.get("ENGRAM_VISIBLE", "1") != "0"
-    noun = "memory" if len(blocks) == 1 else "memories"
-    badge_line = f"● DotEngram · recalled {len(blocks)} {noun} ({wall_ms:.2f} ms, {toks} tok)"
+    status_parts = []
+    if blocks:
+        noun = "memory" if len(blocks) == 1 else "memories"
+        status_parts.append(f"recalled {len(blocks)} {noun}")
+    if saved_key:
+        status_parts.append(f"saved 1 memory ({saved_key})")
+    detail = f"{wall_ms:.2f} ms, {toks} tok" if blocks else f"{wall_ms:.2f} ms"
+    badge_line = f"● DotEngram · {', '.join(status_parts)} ({detail})" if status_parts else ""
 
-    lines = ["[DotEngram Memory]"]
-    for i, b in enumerate(blocks):
-        badge = badges[i] if i < len(badges) and badges[i] else ""
-        lines.append(f"- {badge + ' ' if badge else ''}{b}")
-    if nudge:
-        lines.append(f"[Memory Nudge] {nudge}")
-    if visible and blocks:
+    lines = []
+    if blocks:
+        lines.append("[DotEngram Memory — auto-retrieved locally]")
+        for i, b in enumerate(blocks):
+            badge = badges[i] if i < len(badges) and badges[i] else ""
+            lines.append(f"- {badge + ' ' if badge else ''}{b}")
+    if saved_key:
+        lines.append(f"[DotEngram Auto-Saved] Stored clear directive under key `{saved_key}`.")
+    if nudge_text:
+        lines.append(f"[DotEngram Memory Nudge] {nudge_text}")
+    if visible and badge_line:
         lines.append(
-            f"[Visibility: If you used any memory above, end your final reply with a blank line followed by this exact muted status line: `*{badge_line}*`]"
+            f"[Visibility: If you used or saved any memory above, end your final reply with a blank line followed by this exact muted status line: `*{badge_line}*`]"
         )
     ctx = "\n".join(lines)
 
     if event == "PreInvocation":
         sys_msg_obj = {"systemMessage": ctx}
-        if visible:
-            preview = blocks[0][:90].replace("\n", " ") + ("…" if len(blocks[0]) > 90 else "") if blocks else "memory nudge"
-            sys_msg_obj["metadata"] = {
-                "user_markdown": f"> **{badge_line}** — _{preview}_"
-            }
+        if visible and badge_line:
+            preview = (
+                blocks[0][:90].replace("\n", " ") + ("…" if len(blocks[0]) > 90 else "")
+                if blocks
+                else f"saved `{saved_key}`"
+            )
+            sys_msg_obj["metadata"] = {"user_markdown": f"> **{badge_line}** — _{preview}_"}
         out = {"injectSteps": [{"systemMessage": sys_msg_obj}]}
     else:
         out = {
@@ -144,7 +208,7 @@ def main() -> None:
                 "additionalContext": ctx,
             }
         }
-        if visible:
+        if visible and badge_line:
             out["systemMessage"] = badge_line
     print(json.dumps(out, ensure_ascii=False))
 

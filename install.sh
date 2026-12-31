@@ -114,7 +114,15 @@ install_hook_scripts() {
 #!/usr/bin/env python3
 """Universal DotEngram auto-fire hook for Claude Code, Codex, Gemini/Antigravity, and T3 Code.
 100% local: zero network calls, zero telemetry, zero prompt logging.
-Always fails open (`{}`) so it can never block a turn.
+- Auto-recalls relevant memories on every prompt (~3 ms; 0 tokens on off-topic turns).
+- 3-band write-intent:
+    * score >= 0.80 (clear directive): auto-saves directly via `engram capture-hook`
+      (speech-hardened, prompt-injection-filtered, opt-out via ENGRAM_AUTO_SAVE=0).
+    * 0.45 <= score < 0.80 (contextual/borderline): injects a brief Memory Nudge so
+      the agent can clean up typos/context and save via `engram_remember`.
+    * score < 0.45: zero writes, zero nudge.
+- Shows a sleek 1-line status footer when ENGRAM_VISIBLE != "0" (default ON).
+- Always fails open (`{}`) so it can never block a turn.
 """
 import json
 import os
@@ -146,6 +154,9 @@ def find_engram_bin() -> str:
 
 
 def find_cartridge(cwd: str) -> str:
+    env_cart = os.environ.get("ENGRAM_CARTRIDGE")
+    if env_cart and os.path.exists(env_cart):
+        return env_cart
     cur = Path(cwd).resolve()
     for parent in [cur] + list(cur.parents):
         cand = parent / ".engram" / "project.engram"
@@ -167,6 +178,28 @@ def find_model() -> str:
         if p.exists():
             return str(p)
     return ""
+
+
+def try_auto_capture(engram_bin: str, cart: str, prompt: str, env: dict) -> dict:
+    """Direct auto-save for clear standalone directives (speech-hardened & injection-filtered)."""
+    cart_p = Path(cart)
+    jsonl_p = cart_p.with_name("me.jsonl" if cart_p.name == "me.engram" else "blocks.jsonl")
+    if not jsonl_p.parent.is_dir():
+        return {}
+    try:
+        proc = subprocess.run(
+            [engram_bin, "capture-hook", "--jsonl", str(jsonl_p), "--cart", str(cart_p)],
+            input=json.dumps({"user_message": prompt}, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            env=env,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout)
+    except Exception:
+        pass
+    return {}
 
 
 def main() -> None:
@@ -199,14 +232,17 @@ def main() -> None:
         print("{}")
         return
 
-    cmd = [engram_bin, "enrich", cart, prompt, "--adaptive-k", "--write-intent"]
+    env = os.environ.copy()
+    env.setdefault("OMP_NUM_THREADS", "2")
     model = find_model()
+    if model:
+        env.setdefault("ENGRAM_MODEL", model)
+
+    cmd = [engram_bin, "enrich", cart, prompt, "--adaptive-k", "--write-intent"]
     if model:
         cmd += ["--model", model]
 
     try:
-        env = os.environ.copy()
-        env.setdefault("OMP_NUM_THREADS", "2")
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0, env=env)
         if proc.returncode != 0 or not proc.stdout.strip():
             print("{}")
@@ -218,36 +254,65 @@ def main() -> None:
 
     blocks = res.get("blocks") or []
     badges = res.get("conflict_badges") or []
-    nudge = (res.get("write_intent_nudge") or "").strip()
-    wall_ms = res.get("wall_ms", 0.0)
-    toks = res.get("total_tokens", 0)
-    if not blocks and not nudge:
+    wi_score = float(res.get("write_intent_score") or 0.0)
+    wi_nudge = bool(res.get("write_intent_nudge"))
+    wall_ms = float(res.get("wall_ms") or 0.0)
+    toks = int(res.get("total_tokens") or 0)
+
+    # 3-band write-intent: >=0.80 direct auto-save on clear directives; 0.45-0.79 agent nudge
+    auto_save_enabled = os.environ.get("ENGRAM_AUTO_SAVE", "1") != "0"
+    saved_key = ""
+    nudge_text = ""
+    if wi_score >= 0.80 and auto_save_enabled and len(prompt) <= 600:
+        cap = try_auto_capture(engram_bin, cart, prompt, env)
+        if cap.get("captured") and not cap.get("blocked_sec"):
+            saved_key = str(cap.get("key") or "memory")
+            wall_ms += float(cap.get("wall_ms") or 0.0)
+    if not saved_key and (wi_nudge or wi_score >= 0.45):
+        nudge_text = (
+            f"The user may have stated a persistent decision or preference (confidence {wi_score:.2f}). "
+            "If it should be remembered across threads, clean up any typos/context and save it via engram_remember."
+        )
+
+    if not blocks and not saved_key and not nudge_text:
         print("{}")
         return
 
     visible = os.environ.get("ENGRAM_VISIBLE", "1") != "0"
-    noun = "memory" if len(blocks) == 1 else "memories"
-    badge_line = f"● DotEngram · recalled {len(blocks)} {noun} ({wall_ms:.2f} ms, {toks} tok)"
+    status_parts = []
+    if blocks:
+        noun = "memory" if len(blocks) == 1 else "memories"
+        status_parts.append(f"recalled {len(blocks)} {noun}")
+    if saved_key:
+        status_parts.append(f"saved 1 memory ({saved_key})")
+    detail = f"{wall_ms:.2f} ms, {toks} tok" if blocks else f"{wall_ms:.2f} ms"
+    badge_line = f"● DotEngram · {', '.join(status_parts)} ({detail})" if status_parts else ""
 
-    lines = ["[DotEngram Memory]"]
-    for i, b in enumerate(blocks):
-        badge = badges[i] if i < len(badges) and badges[i] else ""
-        lines.append(f"- {badge + ' ' if badge else ''}{b}")
-    if nudge:
-        lines.append(f"[Memory Nudge] {nudge}")
-    if visible and blocks:
+    lines = []
+    if blocks:
+        lines.append("[DotEngram Memory — auto-retrieved locally]")
+        for i, b in enumerate(blocks):
+            badge = badges[i] if i < len(badges) and badges[i] else ""
+            lines.append(f"- {badge + ' ' if badge else ''}{b}")
+    if saved_key:
+        lines.append(f"[DotEngram Auto-Saved] Stored clear directive under key `{saved_key}`.")
+    if nudge_text:
+        lines.append(f"[DotEngram Memory Nudge] {nudge_text}")
+    if visible and badge_line:
         lines.append(
-            f"[Visibility: If you used any memory above, end your final reply with a blank line followed by this exact muted status line: `*{badge_line}*`]"
+            f"[Visibility: If you used or saved any memory above, end your final reply with a blank line followed by this exact muted status line: `*{badge_line}*`]"
         )
     ctx = "\n".join(lines)
 
     if event == "PreInvocation":
         sys_msg_obj = {"systemMessage": ctx}
-        if visible:
-            preview = blocks[0][:90].replace("\n", " ") + ("…" if len(blocks[0]) > 90 else "") if blocks else "memory nudge"
-            sys_msg_obj["metadata"] = {
-                "user_markdown": f"> **{badge_line}** — _{preview}_"
-            }
+        if visible and badge_line:
+            preview = (
+                blocks[0][:90].replace("\n", " ") + ("…" if len(blocks[0]) > 90 else "")
+                if blocks
+                else f"saved `{saved_key}`"
+            )
+            sys_msg_obj["metadata"] = {"user_markdown": f"> **{badge_line}** — _{preview}_"}
         out = {"injectSteps": [{"systemMessage": sys_msg_obj}]}
     else:
         out = {
@@ -256,7 +321,7 @@ def main() -> None:
                 "additionalContext": ctx,
             }
         }
-        if visible:
+        if visible and badge_line:
             out["systemMessage"] = badge_line
     print(json.dumps(out, ensure_ascii=False))
 
@@ -279,13 +344,23 @@ write_opencode_plugin() {
     cat <<'JSHOOK' > "${OC_PLUG_FILE}"
 /**
  * DotEngram zero-click auto-fire memory plugin for OpenCode (v2.x).
- * 100% local: zero network calls, zero telemetry, zero prompt logging.
- * Fails open cleanly so it can never block a turn.
+ *
+ * Drop this file into `~/.config/opencode/plugins/dotengram.js` (global)
+ * or `.opencode/plugins/dotengram.js` (per project).
+ *
+ * - Auto-recalls relevant memories before every turn (~3 ms; 0 tokens off-topic)
+ * - 3-band write-intent:
+ *     * >= 0.80 clear directive: auto-saves directly via `engram capture-hook`
+ *       (speech-hardened & injection-filtered; opt-out via ENGRAM_AUTO_SAVE=0)
+ *     * 0.45-0.79 borderline: injects a brief Memory Nudge so the agent can clean up & save
+ * - Shows a muted 1-line status footer by default (`ENGRAM_VISIBLE=0` for silent mode)
+ * - 100% local: zero network calls, zero telemetry, zero prompt logging
+ * - Fails open cleanly so it can never block a turn
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const ENGRAM_BIN = process.env.ENGRAM_BIN || "engram";
 const promptCache = new Map();
@@ -306,9 +381,10 @@ function findModel(cwd) {
     return process.env.ENGRAM_MODEL;
   }
   const candidates = [
+    join(cwd || process.cwd(), ".engram", "engram-1-multilingual.engram.model"),
     join(cwd || process.cwd(), ".engram", "engram-1.engram.model"),
+    join(homedir(), ".engram", "models", "engram-1-multilingual.engram.model"),
     join(homedir(), ".engram", "models", "engram-1.engram.model"),
-    join(homedir(), ".engram", "engram-1.engram.model"),
   ];
   return candidates.find((p) => existsSync(p)) || null;
 }
@@ -334,9 +410,29 @@ function extractLastUserText(messages) {
   return "";
 }
 
+function tryAutoCapture(cart, prompt, env) {
+  const jsonl = join(dirname(cart), basename(cart) === "me.engram" ? "me.jsonl" : "blocks.jsonl");
+  const proc = spawnSync(
+    ENGRAM_BIN,
+    ["capture-hook", "--jsonl", jsonl, "--cart", cart],
+    {
+      input: JSON.stringify({ user_message: prompt }),
+      encoding: "utf8",
+      timeout: 3000,
+      env,
+    },
+  );
+  if (proc.status !== 0 || !proc.stdout || !proc.stdout.trim()) return null;
+  try {
+    return JSON.parse(proc.stdout);
+  } catch {
+    return null;
+  }
+}
+
 function enrichPrompt(prompt, cwd) {
   const clean = (prompt || "").trim();
-  if (clean.length < 3) return null;
+  if (clean.length < 3 || clean.startsWith("Generate a title")) return null;
 
   const cart = findCartridge(cwd);
   if (!cart) return null;
@@ -346,14 +442,17 @@ function enrichPrompt(prompt, cwd) {
     return promptCache.get(cacheKey);
   }
 
-  const args = ["enrich", cart, clean, "--adaptive-k", "--write-intent"];
   const model = findModel(cwd);
+  const env = { ...process.env, OMP_NUM_THREADS: "2" };
+  if (model && !env.ENGRAM_MODEL) env.ENGRAM_MODEL = model;
+
+  const args = ["enrich", cart, clean, "--adaptive-k", "--write-intent"];
   if (model) args.push("--model", model);
 
   const proc = spawnSync(ENGRAM_BIN, args, {
     encoding: "utf8",
     timeout: 3000,
-    env: { ...process.env, OMP_NUM_THREADS: "2" },
+    env,
   });
 
   if (proc.status !== 0 || !proc.stdout || !proc.stdout.trim()) {
@@ -369,30 +468,59 @@ function enrichPrompt(prompt, cwd) {
 
   const blocks = Array.isArray(res.blocks) ? res.blocks : [];
   const badges = Array.isArray(res.conflict_badges) ? res.conflict_badges : [];
-  const nudge = (res.write_intent_nudge || "").trim();
-  const wallMs = Number(res.wall_ms || 0);
+  const wiScore = Number(res.write_intent_score || 0);
+  const wiNudge = Boolean(res.write_intent_nudge);
+  let wallMs = Number(res.wall_ms || 0);
   const toks = Number(res.total_tokens || 0);
 
-  if (blocks.length === 0 && !nudge) {
+  const autoSave = (process.env.ENGRAM_AUTO_SAVE ?? "1") !== "0";
+  let savedKey = "";
+  let nudgeText = "";
+  if (wiScore >= 0.8 && autoSave && clean.length <= 600) {
+    const cap = tryAutoCapture(cart, clean, env);
+    if (cap && cap.captured && !cap.blocked_sec) {
+      savedKey = String(cap.key || "memory");
+      wallMs += Number(cap.wall_ms || 0);
+    }
+  }
+  if (!savedKey && (wiNudge || wiScore >= 0.45)) {
+    nudgeText = `The user may have stated a persistent decision or preference (confidence ${wiScore.toFixed(2)}). If it should be remembered across threads, clean up any typos/context and save it via engram_remember.`;
+  }
+
+  if (blocks.length === 0 && !savedKey && !nudgeText) {
     promptCache.set(cacheKey, null);
     return null;
   }
 
   const visible = (process.env.ENGRAM_VISIBLE ?? "1") !== "0";
-  const noun = blocks.length === 1 ? "memory" : "memories";
-  const badgeLine = `● DotEngram · recalled ${blocks.length} ${noun} (${wallMs.toFixed(2)} ms, ${toks} tok)`;
-
-  const lines = ["[DotEngram Memory — auto-retrieved locally]"];
-  blocks.forEach((b, i) => {
-    const badge = i < badges.length && badges[i] ? `${badges[i]} ` : "";
-    lines.push(`- ${badge}${b}`);
-  });
-  if (nudge) {
-    lines.push(`[Memory Nudge] ${nudge}`);
+  const parts = [];
+  if (blocks.length > 0) {
+    const noun = blocks.length === 1 ? "memory" : "memories";
+    parts.push(`recalled ${blocks.length} ${noun}`);
   }
-  if (visible && blocks.length > 0) {
+  if (savedKey) {
+    parts.push(`saved 1 memory (${savedKey})`);
+  }
+  const detail = blocks.length > 0 ? `${wallMs.toFixed(2)} ms, ${toks} tok` : `${wallMs.toFixed(2)} ms`;
+  const badgeLine = parts.length > 0 ? `● DotEngram · ${parts.join(", ")} (${detail})` : "";
+
+  const lines = [];
+  if (blocks.length > 0) {
+    lines.push("[DotEngram Memory — auto-retrieved locally]");
+    blocks.forEach((b, i) => {
+      const badge = i < badges.length && badges[i] ? `${badges[i]} ` : "";
+      lines.push(`- ${badge}${b}`);
+    });
+  }
+  if (savedKey) {
+    lines.push(`[DotEngram Auto-Saved] Stored clear directive under key \`${savedKey}\`.`);
+  }
+  if (nudgeText) {
+    lines.push(`[DotEngram Memory Nudge] ${nudgeText}`);
+  }
+  if (visible && badgeLine) {
     lines.push(
-      `[Visibility: If you used any memory above, end your final reply with a blank line followed by this exact muted status line: \`*${badgeLine}*\`]`,
+      `[Visibility: If you used or saved any memory above, end your final reply with a blank line followed by this exact muted status line: \`*${badgeLine}*\`]`,
     );
   }
 
@@ -408,6 +536,7 @@ export default {
     if (!ctx?.session?.hook) return;
     await ctx.session.hook("context", async (turn) => {
       try {
+        if (turn?.agent === "title") return;
         const prompt = extractLastUserText(turn?.messages);
         if (!prompt) return;
 
@@ -417,11 +546,11 @@ export default {
         if (Array.isArray(turn.system) && turn.system.length > 0) {
           const first = turn.system[0];
           if (typeof first === "string") {
-            if (!first.includes("[DotEngram Memory")) {
+            if (!first.includes("[DotEngram")) {
               turn.system[0] = `${first}\n\n${mem}`;
             }
           } else if (first && typeof first.text === "string") {
-            if (!first.text.includes("[DotEngram Memory")) {
+            if (!first.text.includes("[DotEngram")) {
               turn.system[0] = { ...first, text: `${first.text}\n\n${mem}` };
             }
           }
