@@ -7843,10 +7843,10 @@ static const EngramModelSpec *engram_model_catalog(size_t *cnt_out) {
             "engram-1",
             "engram-1.engram.model",
             "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.engram.model",
-            "5eab88b7d4c114fc716df5021b73214af18b91e62de4ded99d31c6ac4ad08ba6",
+            "f3d0be1042fa5cd8bd17fb8d99db9b57bb69693e4c0c9b8487b3e2c785e52d5d",
             "engram-1.wi.bin",
             "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.wi.bin",
-            "0fd98a18830ebf03413cdb9994a9fca416a72129a257dcff64ce10487c169efe",
+            "9ae85d273d79f7f931bd33bca256129d007c806db4d5407dfce0e90fef4fd371",
             "Default English local model (19.7 MiB, CPU-only, optional; lexical fast-path works offline)"
         },
         {

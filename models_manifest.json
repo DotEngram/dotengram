@@ -13,12 +13,12 @@
       "filename": "engram-1.engram.model",
       "url": "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.engram.model",
       "bytes": 20672276,
-      "sha256": "5eab88b7d4c114fc716df5021b73214af18b91e62de4ded99d31c6ac4ad08ba6",
+      "sha256": "f3d0be1042fa5cd8bd17fb8d99db9b57bb69693e4c0c9b8487b3e2c785e52d5d",
       "write_intent_head": {
         "filename": "engram-1.wi.bin",
         "url": "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.wi.bin",
-        "bytes": 1028,
-        "sha256": "0fd98a18830ebf03413cdb9994a9fca416a72129a257dcff64ce10487c169efe"
+        "bytes": 1036,
+        "sha256": "9ae85d273d79f7f931bd33bca256129d007c806db4d5407dfce0e90fef4fd371"
       }
     },
     {
