@@ -62,11 +62,21 @@ Because these contain no jailbreak phrasing, obfuscated encoding, or secret exfi
 - **Hardened Stdio MCP JSON-RPC 2.0 (`60/60` Verified, `src/engram_mcp_proto.h`):** Enforces a hard `256 KiB` frame cap, raw `0x00` NUL detection, strict RFC 8259 object validation (`depth <= 32`, zero trailing garbage), strict `"jsonrpc":"2.0"` & exact `id` echo (silent JSON-RPC notifications), strict integer `slot_id` parsing (rejects booleans/strings/floats), CRLF / `..` / `/` / `\` / `|` key & slot rejection, `U+E0000..E007F` Unicode-Tag smuggling blocking, incoming prompt + outgoing bundle `engram_sec.h` enforcement, and `isError: true` propagation on read-only mounts.
 - **Cryptographic Key Hygiene & Multi-Tenant Isolation (`-O3`-Immune `engram_secure_zero()`):** All Ed25519 seeds, SHA-512 states, hex key buffers, and GDPR-shredded plaintext buffers are wiped via `engram_secure_zero()` (`SecureZeroMemory` on Windows; `volatile uint8_t *` + compiler memory barrier on POSIX). Verified across `4`-thread multi-tenant `libengram.so` (`8` tenants × `10,000` queries, `0` cross-tenant leaks, `0 KiB` RSS delta).
 - **Read-Only Container, Y2038/TZ, Dirty 7-Format Import & Fail-Closed CLI Hardening (`U16..U18`):** Verified **`30/30`** read-only Docker (`chmod 0555`) & symlink resilience (`0` leaked `.tmp`/`.lock`), **`40/40`** Y2038 / leap-year / ISO-8601 TZ boundaries (`1969..9999`), **`50/50`** dirty 7-format import (fail-closed `/Encrypt` PDFs, `.docx` comments/footnotes/endnotes, `.ipynb` balanced JSON validation & `\uXXXX` surrogates, 64-line bounded YAML frontmatter), **`30/30`** fail-closed `remember`/`forget` CLI flag validation (`rc=2`, `0` corrupt writes on malformed flags/args; `forget <blocks> <cart> --key <k>` wipes all versions via `engram_secure_zero()` with `0` surviving forensic bytes and logs a verified SOC2 `forget_key` audit link), corpus-adaptive IDF zero-FP contradiction detection (`0/50` unrelated FP, `0/20` complementary FP, `30/30` true conflicts), and **`6/6`** bit-identical reproducible SHA-256 builds.
-- **Continuous Fuzzing:** Verified clean across **`10.5M+`** real Apple Silicon `ASan+UBSan` fuzz cases and **`700K+`** Linux `UBSan+Bounds+Fortify3` fuzz cases (`0` crashes, `0` UB/OOB, `51+` CLI/C ABI targets verified `0` leaked bytes).
+- **Continuous Fuzzing:** Verified clean across **`13.5M+`** real Apple Silicon `ASan+UBSan` fuzz cases and **`750K+`** Linux `UBSan+Bounds+Fortify3` fuzz cases (`0` crashes, `0` UB/OOB, `73+` CLI/C ABI targets verified `0` leaked bytes).
 
 ---
 
-## 4. Reporting a Vulnerability
+## 4. Installer & Local Hook Privacy / Transparency
+
+- **Explicit Consent Before Config Changes:** `install.sh` never silently scans or edits AI tool config files in non-interactive shells (requires `--connect`), and prompts interactively via `/dev/tty` before touching `~/.claude/settings.json`, `~/.config/opencode/plugins/dotengram.js`, `~/.gemini/config/hooks.json`, `~/.codex/hooks.json`, or `~/.cursor/mcp.json`.
+- **Safe Merge & Clean Reversal:** Existing user hooks and MCP entries are preserved untouched with automatic `*.dotengram.bak` backups. Running `sh install.sh --uninstall-hooks` cleanly removes all DotEngram entries while leaving every other tool setting intact.
+- **Zero Telemetry & Zero Prompt Logging:** Neither the `engram` binary nor the shipped hooks (`engram-hook.py`, `dotengram.js`) transmit prompts, telemetry, or usage metrics over the network, and neither writes prompt text to log files.
+- **No Invisible Context Injection:** By default (`ENGRAM_VISIBLE=1`), hooks emit a 1-line recall indicator (`● DotEngram · recalled N memory (...)`) whenever memory is injected so users always know when local context was added (`ENGRAM_VISIBLE=0` opts into silent mode).
+- **Untrusted Repository Cartridges:** Global hooks read only `.engram/project.engram` inside the active workspace (or `~/.engram/me.engram`). Before trusting a third-party repository's pre-compiled `.engram` cartridge, inspect it safely with `engram inspect <file.engram>` (read-only, zero disk writes) or enforce signed `--org-pubkey` verification.
+
+---
+
+## 5. Reporting a Vulnerability
 
 If you discover a security bypass in `engram_sec.h`, a memory-safety issue in the C11 parser/cartridge loader, or a cryptographic verification bug in `engram_ed25519.h`:
 

@@ -13,9 +13,18 @@ curl -fsSL https://dotengram.com/install.sh | sh
 engram setup
 ```
 
-That's it. `engram setup` imports your existing `CLAUDE.md` / `AGENTS.md` / `.cursorrules` / `README.md`, builds `.engram/project.engram`, and wires automatic memory hooks for **Claude Code**, **Codex**, **Gemini**, **Cursor**, and **T3 Code**.
+1. `install.sh` downloads the SHA-256-verified binary and **asks your permission** before scanning for installed AI tools (**Claude Code**, **OpenCode**, **Codex**, **Gemini / T3 Code**, **Cursor**) to connect automatic local memory hooks. Existing configs are backed up (`*.dotengram.bak`) and safely merged, and everything is reversible via `sh install.sh --uninstall-hooks` (or skip wiring with `--no-hooks`).
+2. `engram setup` imports your existing `CLAUDE.md` / `AGENTS.md` / `.cursorrules` / `README.md` into `.engram/project.engram`.
 
-*(Prefer Homebrew? `brew install DotEngram/tap/engram`)*
+*(Using Codex? Run `/hooks` once inside `codex` to approve DotEngram safely. Prefer Homebrew? `brew install DotEngram/tap/engram`)*
+
+---
+
+## Privacy & Transparency (No Black Boxes)
+
+- **100% local, zero telemetry:** No cloud account, no analytics, no background daemon, no prompt logging, and zero network calls during recall.
+- **Always visible by default:** Whenever DotEngram injects memory, it displays a subtle 1-line status footer (`● DotEngram · recalled 1 memory (2.97 ms, 24 tok)`) so nothing ever happens silently behind your back. Prefer silent mode? Set `ENGRAM_VISIBLE=0`.
+- **Safe on untrusted files:** Every recalled block passes local prompt-injection filtering, and you can X-ray any teammate's `.engram` file with `engram inspect team.engram` (zero disk writes) before using it.
 
 ---
 
@@ -23,7 +32,7 @@ That's it. `engram setup` imports your existing `CLAUDE.md` / `AGENTS.md` / `.cu
 
 1. **Fires automatically on every prompt** — No commands to remember. When your prompt needs a project rule, legal policy, or past decision, DotEngram injects *only* the exact relevant memories (`~24` tokens instead of dumping a massive `CLAUDE.md`). When your prompt is off-topic, it injects **0 tokens**.
 2. **Drag-and-drop memory cartridges** — Drop any `.engram` file (a teammate's onboarding pack, a compliance policy, or your personal `~/.engram/me.engram` preferences) into `.engram/` and your AI immediately knows it. Delete the file and it immediately forgets.
-3. **Shared across every AI you use** — Claude, ChatGPT/Codex, Gemini, Cursor, and T3 Code all read and write the exact same local `.engram` file.
+3. **Shared across every AI you use** — Claude, ChatGPT/Codex, OpenCode, Gemini, Cursor, and T3 Code all read and write the exact same local `.engram` file.
 4. **Never goes stale, never locks you in** — Rules automatically supersede old versions, expire on schedule, flag contradictions with `[⚠️ conflict]`, and export back to plain Markdown or JSONL anytime (`engram export`).
 
 ---
@@ -72,6 +81,6 @@ engram export project.engram --format md  # Export back to plain Markdown anytim
 ## Deep Dive
 
 - [Architecture, Security, CLI Reference & Full Benchmarks](docs/TECHNICAL.md)
-- [Integrations (Claude Code, Codex, Gemini, Cursor, T3 Code, Python, Node)](integrations/README.md)
+- [Integrations (Claude Code, OpenCode, Codex, Gemini, Cursor, T3 Code, Python, Node)](integrations/README.md)
 - [Security Policy](SECURITY.md) · [License (MIT)](LICENSE)
 - Website: [dotengram.com](https://dotengram.com) · Models: [huggingface.co/DotEngram](https://huggingface.co/DotEngram)

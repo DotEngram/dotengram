@@ -1,7 +1,7 @@
 {
   "name": "dotengram",
-  "version": "2.4.0",
-  "description": "Swappable single-file C11 memory cartridges for AI agents — zero-dependency Node.js ESM SDK, live MCP client, and CLI wrapper",
+  "version": "1.0.0",
+  "description": "Drag-and-drop local memory cartridges shared across Claude, ChatGPT, Gemini, OpenCode, and Cursor — zero-dependency Node.js SDK and MCP client",
   "type": "module",
   "license": "MIT",
   "author": "DotEngram <dev@dotengram.com>",

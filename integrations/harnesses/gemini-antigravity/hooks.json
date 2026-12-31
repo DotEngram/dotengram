@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "PreInvocation": [
+      {
+        "command": "python3 ~/.engram/hooks/engram-hook.py",
+        "timeout": 5
+      }
+    ]
+  }
+}

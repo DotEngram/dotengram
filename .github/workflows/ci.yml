@@ -67,7 +67,7 @@ jobs:
           ./engram doctor _ci_u3/doc_ws --json | grep -Fq '"healthy":true'
           ./engram model list | grep -Fq '"offline_fallback":"lexical_norm_fastpath_ready"'
           ./engram model verify _ci_u3/org.pub --sha256 "$(sha256sum _ci_u3/org.pub | awk '{print $1}')" | grep -Fq '"valid":true'
-          python3 -c 'import json, pathlib; m=json.loads(pathlib.Path("models_manifest.json").read_text()); assert len(m["models"])==4 and all(len(x["sha256"])==64 and "/" not in x["filename"] and x["download_url"].startswith("https://huggingface.co/DotEngram/engram-1" + ("-multilingual" if x["format"]=="EGB2" else "") + "/resolve/main/") for x in m["models"]); print("MANIFEST_4MODEL_DOTENGRAM_OK")'
+          python3 -c 'import json, pathlib; m=json.loads(pathlib.Path("models_manifest.json").read_text()); assert len(m["models"])==2 and all(len(x["sha256"])==64 and "/" not in x["file"] and x["url"].startswith("https://huggingface.co/DotEngram/engram-1") for x in m["models"]); print("MANIFEST_2MODEL_DOTENGRAM_OK")'
           sh -n install.sh && sh install.sh --dry-run | grep -Fq "https://github.com/DotEngram/engram"
           mkdir -p _ci_u3/setup_ws && printf '# Rules\n- Always enforce TLS 1.3 on port 8443.\n' > _ci_u3/setup_ws/CLAUDE.md
           ./engram setup --dir _ci_u3/setup_ws --dry-run --json | grep -Fq '"dry_run":true'

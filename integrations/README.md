@@ -1,12 +1,33 @@
-# DotEngram (`.engram`) Zero-Dependency Polyglot SDK & Agent Harness Pack
+# DotEngram Integrations — Automatic Memory Everywhere
 
-Drop-in, MIT-licensed, zero-dependency integrations for **`engram 2.4.0-c11`** (`ABI v8`) — [github.com/DotEngram/engram](https://github.com/DotEngram/engram) · [dotengram.com](https://dotengram.com) · [`DotEngram/engram-1`](https://huggingface.co/DotEngram/engram-1) & [`DotEngram/engram-1-multilingual`](https://huggingface.co/DotEngram/engram-1-multilingual) · `dev@dotengram.com`:
+Drop-in, MIT-licensed, zero-dependency integrations so **Claude Code**, **OpenCode**, **Codex**, **Gemini / Antigravity**, **T3 Code**, **Cursor**, and **Windsurf** all share one local `.engram` memory cartridge automatically.
 
-- **One-Command Onboarding (`engram setup`):** Run `engram setup` in any repo to idempotently auto-import `CLAUDE.md` / `AGENTS.md` / `.cursorrules` / `.github/copilot-instructions.md`, build the architecture map, compile `.engram/project.engram`, and generate ready-to-drop agent hooks in `< 2 ms`.
-- **Python (`integrations/python/engram_sdk.py`, PyPI package `dotengram`):** Direct `ctypes` **ABI v8** wrapper around `libengram.so` / `libengram.dylib` / `engram.dll` (`< 10 µs` warm in-process `mmap` queries, `engram_enrich_with_model()` for `3.6–6.5 ms` `EGB1` + 8-language `EGB2` hybrid retrieval with `0 KiB` RSS leak, 4-thread multi-tenant isolation, 8-cartridge federation, RFC 8032 Ed25519 verification) + `EngramCLI` helpers (`setup`, `remember`, `compile`, `save`, `resume`, `map_repo`, `compact`).
-- **Node.js (`integrations/node/engram.mjs`, npm package `dotengram`):** Zero-npm ES module (`Node >= 18`) providing both `EngramCLI` and a live stdio JSON-RPC 2.0 `EngramMcpClient` (`initialize`, `ping`, `listTools`, `enrich`, `remember`, `save`, `resume` — compatible with hardened `engram mcp --model <file.egb1|file.egb2>`).
+- **Visible by default:** Whenever DotEngram recalls a memory, a subtle 1-line status footer (`● DotEngram · recalled 1 memory (2.97 ms, 24 tok)`) appears on screen. Set `ENGRAM_VISIBLE=0` for completely silent mode. Off-topic turns inject 0 tokens and show nothing.
+
+---
+
+## Automatic Hook Integrations (Zero Clicks)
+
+- **OpenCode (`integrations/harnesses/opencode/dotengram.js`):**
+  - Copy `dotengram.js` into `~/.config/opencode/plugins/` (global) or `.opencode/plugins/` (per repo).
+  - Works immediately on every prompt — zero tool calls, automatic cartridge discovery (`.engram/project.engram` and `~/.engram/me.engram`).
+- **Gemini / Antigravity / T3 Code (`integrations/harnesses/gemini-antigravity/hooks.json`):**
+  - Copy `integrations/hooks/engram-hook.py` to `~/.engram/hooks/engram-hook.py` and `hooks.json` to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (per repo).
+  - Fires automatically before every turn across both Gemini CLI and T3 Code.
+- **OpenAI Codex CLI (`integrations/harnesses/codex/hooks.json`):**
+  - Copy `integrations/hooks/engram-hook.py` to `~/.engram/hooks/engram-hook.py` and `hooks.json` to `~/.codex/hooks.json`.
+  - **One-time safe approval:** Open `codex`, run `/hooks` once to approve your `~/.codex/hooks.json`, and exit. After that, Codex auto-fires DotEngram in normal safe mode (including inside T3 Code Codex threads).
 - **Claude Code (`integrations/harnesses/claude-code/`):**
-  - Copy `settings.hooks.json` hooks into `.claude/settings.json` (`UserPromptSubmit` adaptive multi-hop `enrich` + `Stop` `capture-hook`).
+  - Copy `settings.hooks.json` hooks into `.claude/settings.json` (`UserPromptSubmit` automatic recall + `Stop` session capture).
   - Copy `commands/engram-save.md` & `commands/engram-resume.md` into `.claude/commands/` for `/engram-save` & `/engram-resume`.
-- **Cursor / Windsurf (`integrations/harnesses/cursor-windsurf/mcp.json`):** Drop into `.cursor/mcp.json` for zero-daemon local stdio MCP (optionally add `"--model", ".engram/model.egb1"` for in-process neural MCP!).
-- **Git `post-commit` Hook (`integrations/harnesses/git-hooks/post-commit`):** Keeps `.engram/blocks.jsonl` + `.engram/project.engram` architecture maps fresh in `< 5 ms` on every commit.
+- **Cursor / Windsurf (`integrations/harnesses/cursor-windsurf/mcp.json`):**
+  - Drop into `.cursor/mcp.json` for local stdio MCP (optionally add `"--model", ".engram/engram-1.engram.model"` for local neural recall).
+- **Git `post-commit` Hook (`integrations/harnesses/git-hooks/post-commit`):**
+  - Keeps your repository map and `.engram/project.engram` fresh on every commit.
+
+---
+
+## Programmatic SDKs
+
+- **Python (`integrations/python/engram_sdk.py`, PyPI: `dotengram`):** Zero-dependency Python wrapper for local in-process recall, multi-cartridge sharing, and CLI helpers (`setup`, `remember`, `forget`, `save`, `resume`, `export`, `merge`).
+- **Node.js (`integrations/node/engram.mjs`, npm: `dotengram`):** Zero-dependency ES module (`Node >= 18`) with both `EngramCLI` and a local stdio MCP client (`EngramMcpClient`).

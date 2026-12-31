@@ -7132,18 +7132,18 @@ typedef struct {
 static const EngramModelSpec *engram_model_catalog(size_t *cnt_out) {
     static const EngramModelSpec CAT[] = {
         {
-            "pro",
-            "engram-router-pro-q8.bin",
-            "https://releases.engram.dev/models/v1.3.0/engram-router-pro-q8.bin",
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-            "128M Q8_sym_g32 neural fallback router (optional; lexical+norm fast-path works offline)"
+            "engram-1",
+            "engram-1.engram.model",
+            "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.engram.model",
+            "5eab88b7d4c114fc716df5021b73214af18b91e62de4ded99d31c6ac4ad08ba6",
+            "Default English local model (19.7 MiB, CPU-only, optional; lexical fast-path works offline)"
         },
         {
-            "mini",
-            "engram-router-mini-q4.bin",
-            "https://releases.engram.dev/models/v1.3.0/engram-router-mini-q4.bin",
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-            "42M Q4_sym_g32 ultra-light neural router (optional; lexical+norm fast-path works offline)"
+            "engram-1-multilingual",
+            "engram-1-multilingual.engram.model",
+            "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/engram-1-multilingual.engram.model",
+            "bff7d6679c57d02257e760c82dff3e8113b966f0b11c746d763e552ae67d8eeb",
+            "14-Language local model incl. EN/ZH/HI/Hinglish/ES/DE/FR/RO/JA/PT/AR (67.8 MiB, CPU-only)"
         }
     };
     if (cnt_out) *cnt_out = sizeof(CAT) / sizeof(CAT[0]);

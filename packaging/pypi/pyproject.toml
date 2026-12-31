@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dotengram"
-version = "2.4.0"
-description = "Swappable single-file C11 memory cartridges for AI agents — zero-dependency Python ctypes (ABI v8) and CLI SDK"
+version = "1.0.0"
+description = "Drag-and-drop local memory cartridges shared across Claude, ChatGPT, Gemini, OpenCode, and Cursor — zero-dependency Python SDK"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "DotEngram", email = "dev@dotengram.com" }]

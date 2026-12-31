@@ -1,8 +1,8 @@
-# `dotengram` — Zero-Dependency Node.js ESM SDK & Live MCP Client
+# `dotengram` — Node.js SDK & MCP Client
 
 **Website:** [https://dotengram.com](https://dotengram.com) · **GitHub:** [https://github.com/DotEngram/engram](https://github.com/DotEngram/engram) · **Contact:** `dev@dotengram.com`
 
-Zero-dependency ES module (`Node >= 18`) wrapping the pure-C11 `engram` CLI and live stdio JSON-RPC 2.0 MCP server (including optional in-process neural `--model <file.egb1|file.egb2>`).
+Zero-dependency Node.js (`>= 18`) SDK and local stdio MCP client for **DotEngram** — drag-and-drop local memory cartridges shared across Claude, ChatGPT/Codex, OpenCode, Gemini, and Cursor (100% local, zero telemetry, optional local `.engram.model` recall).
 
 ```js
 import { EngramCLI, EngramMcpClient } from "dotengram";
