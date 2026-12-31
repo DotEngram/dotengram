@@ -16,7 +16,7 @@ engram setup
 1. `install.sh` downloads the SHA-256-verified binary and **asks your permission** before scanning for installed AI tools (**Claude Code**, **OpenCode**, **Codex**, **Gemini / T3 Code**, **Cursor**) to connect automatic local memory hooks. Existing configs are backed up (`*.dotengram.bak`) and safely merged, and everything is reversible via `sh install.sh --uninstall-hooks` (or skip wiring with `--no-hooks`).
 2. `engram setup` imports your existing `CLAUDE.md` / `AGENTS.md` / `.cursorrules` / `README.md` into `.engram/project.engram`.
 
-*(Using Codex? Run `/hooks` once inside `codex` to approve DotEngram safely. Prefer Homebrew? `brew install DotEngram/tap/engram`)*
+*(Using Codex? Run `/hooks` once inside `codex` to approve DotEngram safely. Prefer Homebrew? `brew install DotEngram/tap/engram` · Build from source: `git clone https://github.com/DotEngram/engram && cd engram && sh install.sh --from-source`)*
 
 ---
 
