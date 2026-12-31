@@ -1744,9 +1744,17 @@ ENGRAM_API int engram_enrich_with_model(
         float   w_ev = -1e30f;
 
         if (!can_bypass && can_neural) {
+            int is_egb2_enc = (model_handle->bm.hdr.magic == MAGIC_BERT_EGB2) ? 1 : 0;
+            const char *lib_enc_in = fw->text;
+            char lib_egb1_pfx[2144];
+            if (!is_egb2_enc) {
+                snprintf(lib_egb1_pfx, sizeof(lib_egb1_pfx),
+                         "Represent this sentence for searching relevant passages: %.2000s", fw->text);
+                lib_enc_in = lib_egb1_pfx;
+            }
             float q_emb[1024];
             int nt = 0;
-            int odim = engram_bert_encode(&model_handle->bm, fw->text, q_emb, 1024u, &nt);
+            int odim = engram_bert_encode(&model_handle->bm, lib_enc_in, q_emb, 1024u, &nt);
             total_toks += nt;
             if (odim > 0 && cart_handle->k_dim <= (uint32_t)odim) {
                 if (out_used_neural) *out_used_neural = 1;
@@ -1815,10 +1823,15 @@ ENGRAM_API int engram_enrich_with_model(
                     } else if (!small_single_short) {
                         lex_grounded = (top_cid != 0) || (top_ehc >= 1 && top_lb >= cart_handle->noise.noise_floor * 1.5f);
                     }
-                    float small_c_floor = is_egb2 ? 0.680f : 0.740f;
-                    if (!lex_grounded &&
+                    float small_c_floor = is_egb2 ? 0.680f : 0.580f;
+                    float mid_c_floor   = is_egb2 ? 0.640f : 0.550f;
+                    float cos_gap = (wn >= 3) ? (w_cos[0] - w_cos[2])
+                                  : ((wn >= 2) ? (w_cos[0] - w_cos[1]) : 0.0f);
+                    int sharp_peak = (!plan.is_long_unstructured && n_elig < 1000u && top_ehc >= 1 &&
+                                      z0 >= 2.40f && exc0 >= 0.105f && (cos_gap / sd) >= 0.75f);
+                    if (!lex_grounded && !sharp_peak &&
                         ((z0 < ev_z + 0.10f && exc0 < 0.225f) ||
-                         (exc0 < 0.200f && c0 < (is_egb2 ? 0.640f : 0.700f)) ||
+                         (exc0 < 0.200f && c0 < mid_c_floor) ||
                          (n_elig < 1000u && (top_ehc == 0 || small_single_short) && exc0 < 0.170f && c0 < small_c_floor) ||
                          (plan.is_long_unstructured && !is_q && (z0 < ev_z + 0.40f || exc0 < 0.195f)))) {
                         wn = 0;
@@ -1829,7 +1842,7 @@ ENGRAM_API int engram_enrich_with_model(
                 } else if (wn > 0) {
                     int is_egb2_t = (model_handle->bm.hdr.magic == MAGIC_BERT_EGB2) ? 1 : 0;
                     float tiny_c_floor = is_egb2_t ? (has_qm ? 0.610f : 0.660f)
-                                                   : (has_qm ? 0.650f : 0.710f);
+                                                   : (has_qm ? 0.480f : 0.540f);
                     int top_ehc_t = 0, top_cid_t = 0;
                     uint16_t top_mel_t = 0u;
                     float top_lb_t = 0.0f;

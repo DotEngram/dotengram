@@ -5247,6 +5247,14 @@ static int cart_egb_hybrid_search_ex_c11(
     int is_egb2 = (bm->hdr.magic == MAGIC_BERT_EGB2) ? 1 : 0;
     out->mode_name = is_egb2 ? "egb2_bert_hybrid_c11" : "egb1_bert_hybrid_c11";
     const char *enc_in = is_egb2 ? san_prompt : hy_prompt;
+    char egb1_prefixed[ENGRAM_MAX_BLOCK_BYTES + 80];
+    if (!is_egb2) {
+        /* EGB1 (engram-1) is an asymmetric LEAF encoder trained with this exact query prefix!
+         * Using it here sharpens recall AND lets the 1 KB Write-Intent head reuse out->qvec at 0 ms! */
+        snprintf(egb1_prefixed, sizeof(egb1_prefixed),
+                 "Represent this sentence for searching relevant passages: %.2000s", enc_in);
+        enc_in = egb1_prefixed;
+    }
 
     float q_emb[1024];
     int nt = 0;
@@ -5327,10 +5335,13 @@ static int cart_egb_hybrid_search_ex_c11(
             float c0 = top_cos[0];
             float exc0 = c0 - mu;
             float z0 = exc0 / sd;
+            float cos_gap = (n_top >= 3) ? (top_cos[0] - top_cos[2])
+                          : ((n_top >= 2) ? (top_cos[0] - top_cos[1]) : 0.0f);
+            float gap_z = cos_gap / sd;
             int abstain = 0;
             if (n_elig < 32u) {
                 float tiny_c_floor = is_egb2 ? (has_qmark ? 0.610f : 0.660f)
-                                             : (has_qmark ? 0.650f : 0.710f);
+                                             : (has_qmark ? 0.480f : 0.540f);
                 int small_single_short = (!top_cid[0] && !has_qmark && top_ehcnt == 1 && top_melen <= 5u);
                 if (((top_ehcnt == 0 && top_lscore <= 0.0f) || small_single_short) && c0 < tiny_c_floor) {
                     abstain = 1;
@@ -5361,11 +5372,17 @@ static int cart_egb_hybrid_search_ex_c11(
                                      (top_hcnt >= 2 && top_cov[0] >= 0.18f && top_lscore >= nfloor * 2.50f && z0 >= 0.5f) ||
                                      (top_cov[0] >= 0.18f && top_lscore >= nfloor * 3.50f && z0 >= 0.5f)));
                 }
-                if (!lex_grounded) {
-                    float small_c_floor = is_egb2 ? 0.680f : 0.740f;
+                /* Peak-sharpness gate: if a fuzzy/compound query produces a sharp #1 spike well above
+                 * both background noise AND #3 (unlike flat casual chat!), trust the 20M peak! */
+                int sharp_typo_peak = (!is_long_haystack && n_elig < 1000u && top_hcnt >= 1 &&
+                                       z0 >= 2.40f && exc0 >= 0.105f && gap_z >= 0.75f);
+                if (!lex_grounded && !sharp_typo_peak) {
+                    float small_c_floor = is_egb2 ? 0.680f : 0.580f;
+                    float mid_c_floor   = is_egb2 ? 0.640f : 0.550f;
+                    float large_c_floor = is_egb2 ? 0.620f : 0.525f;
                     if ((z0 < ev_z + 0.10f && exc0 < 0.225f) ||
-                        (top_cov[0] < 0.45f && exc0 < 0.200f && c0 < (is_egb2 ? 0.640f : 0.700f)) ||
-                        (n_elig >= 1000u && top_ehcnt == 0 && exc0 < 0.235f && c0 < (is_egb2 ? 0.620f : 0.665f)) ||
+                        (top_cov[0] < 0.45f && exc0 < 0.200f && c0 < mid_c_floor) ||
+                        (n_elig >= 1000u && top_ehcnt == 0 && exc0 < 0.235f && c0 < large_c_floor) ||
                         (n_elig < 1000u && (top_ehcnt == 0 || small_single_short) && exc0 < 0.170f && c0 < small_c_floor) ||
                         (is_long_haystack && !is_question_win && (z0 < ev_z + 0.40f || exc0 < 0.195f))) {
                         abstain = 1;
@@ -6804,7 +6821,6 @@ static int cmd_enrich_adaptive_cli(
     int n1 = 0;
     int h1_used_neural = 0;
     int h1_has_qvec = 0;
-    int h1_qvec_is_egb2 = 0;
     float h1_qvec[ENGRAM_WI_DIM];
     memset(h1_qvec, 0, sizeof(h1_qvec));
     float h1_neural_bg_mu = 0.0f;
@@ -6824,7 +6840,6 @@ static int cmd_enrich_adaptive_cli(
         }
         h1_used_neural = hres.used_neural;
         h1_has_qvec = hres.has_qvec;
-        h1_qvec_is_egb2 = hres.qvec_is_egb2;
         if (hres.has_qvec) memcpy(h1_qvec, hres.qvec, sizeof(h1_qvec));
         h1_neural_bg_mu = hres.cos_bg_mean;
         if (hres.abstained) h1_abstain_rsn = hres.stop_reason;
@@ -7187,8 +7202,8 @@ static int cmd_enrich_adaptive_cli(
         if (wi_head.enabled && focus_ql >= 10u && focus_ql <= 1200u) {
             int wi_is_q = (focus_q[focus_ql - 1u] == '?');
             if (!wi_is_q) {
-                if (h1_has_qvec && h1_qvec_is_egb2) {
-                    /* EGB2 multilingual head shares the exact prefix-free query vector (`0.000 ms` extra!) */
+                if (h1_has_qvec) {
+                    /* Both EGB1 (now LEAF-prefixed!) and EGB2 reuse the exact retrieval query vector (`0.000 ms` extra!) */
                     wi_qv_ptr = h1_qvec;
                     wi_qdim = ENGRAM_WI_DIM;
                 } else if (is_egb_model && model_path && model_path[0]) {
@@ -9618,7 +9633,8 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
         size_t wi_qdim = 0u;
         float wi_qbuf[ENGRAM_WI_DIM];
         if (wi_head.enabled && focus_ql >= 10u && focus_ql <= 1200u && focus_q[focus_ql - 1u] != '?') {
-            if (hres.has_qvec && hres.qvec_is_egb2) {
+            if (hres.has_qvec) {
+                /* Zero-cost single-pass reuse for BOTH EGB1 (LEAF-prefixed) and EGB2! */
                 wi_qv_ptr = hres.qvec;
                 wi_qdim = ENGRAM_WI_DIM;
             } else if (has_bm) {

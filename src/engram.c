@@ -1370,6 +1370,42 @@ static int cart_score_lexical_ex_c11(
         if (best) {
             typo_replaced[i] = 1u;
             add_qfeat(qf, &nf, c->strings + best->str_off, best->str_len, 0.55f * qf[i].w, 1);
+        } else if (qf[i].len >= 6u && qf[i].len <= 48u) {
+            /* Compound / merged-word mobile typo recovery (e.g. "hackernew" -> "hacker" + "news",
+             * "claudemd" -> "claude" + "md", "showhn" -> "show" + "hn"): BOTH halves must exist in vocab! */
+            const CartTerm *best_l = NULL, *best_r = NULL;
+            float best_pair_idf = -1.0f;
+            for (size_t sp = 2u; sp + 2u <= qf[i].len; ++sp) {
+                size_t ll = sp, rl = qf[i].len - sp;
+                if (ll < 4u && rl < 4u) continue;
+                const CartTerm *tl = cart_find_term(c, qf[i].tok, ll);
+                if (!tl) continue;
+                const CartTerm *tr = cart_find_term(c, qf[i].tok + sp, rl);
+                /* Also check plural/singular right half (e.g. "hackernew" -> "hacker" + "news") and prefer higher IDF */
+                if (rl >= 3u && rl + 1u < 60u) {
+                    char rbuf[64];
+                    memcpy(rbuf, qf[i].tok + sp, rl);
+                    rbuf[rl] = 's'; rbuf[rl + 1u] = '\0';
+                    const CartTerm *tr_pl = cart_find_term(c, rbuf, rl + 1u);
+                    if (tr_pl && (!tr || tr_pl->idf > tr->idf)) tr = tr_pl;
+                }
+                if (!tr && rl >= 4u && qf[i].tok[qf[i].len - 1u] == 's') {
+                    tr = cart_find_term(c, qf[i].tok + sp, rl - 1u);
+                }
+                if (tr) {
+                    float pidf = tl->idf + tr->idf;
+                    if (pidf > best_pair_idf) {
+                        best_pair_idf = pidf;
+                        best_l = tl;
+                        best_r = tr;
+                    }
+                }
+            }
+            if (best_l && best_r) {
+                typo_replaced[i] = 1u;
+                add_qfeat(qf, &nf, c->strings + best_l->str_off, best_l->str_len, 0.85f * qf[i].w, 1);
+                add_qfeat(qf, &nf, c->strings + best_r->str_off, best_r->str_len, 0.85f * qf[i].w, 1);
+            }
         }
     }
 
@@ -1459,11 +1495,12 @@ static int cart_score_lexical_ex_c11(
                     if (is_cid) slot_cid[si] = 1u;
                     if (qf[i].is_single || is_cid) {
                         dot_oov[si] += (qw_cap * tm->idf) * (po->tf * tm->idf);
-                        /* Typo-synthesized features & prompt-repeating boilerplate never fake 100% coverage! */
-                        float idf_cov_scale = is_exact_feat ? ptf_w : 0.45f;
+                        /* Compound-split halves (weight >= 0.80) preserve near-exact coverage; edit-1 fuzz stays conservative */
+                        int is_compound_part = (!is_exact_feat && qf[i].w >= 0.80f);
+                        float idf_cov_scale = is_exact_feat ? ptf_w : (is_compound_part ? 0.85f : 0.45f);
                         hit_idf[si] += tm->idf * idf_cov_scale;
                         if (!q_is_stop && slot_hcnt[si] < 255u) slot_hcnt[si]++;
-                        if (is_exact_feat && !q_is_stop && (is_cid || ptf_w >= 0.60f)) {
+                        if ((is_exact_feat || is_compound_part) && !q_is_stop && (is_cid || ptf_w >= 0.60f)) {
                             if (slot_ehcnt[si] < 255u) slot_ehcnt[si]++;
                             uint8_t tl8 = (qf[i].len > 255u) ? 255u : (uint8_t)qf[i].len;
                             if (tl8 > slot_melen[si]) slot_melen[si] = tl8;
