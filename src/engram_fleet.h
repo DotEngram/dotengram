@@ -74,7 +74,10 @@ static inline EngramCertVerifyResult engram_verify_cert_buffer(
         return res;
     }
     uint8_t embedded_pk[32];
-    if (!engram_ed25519_from_hex(pk_hex, embedded_pk, 32u)) {
+    char pk_buf[65];
+    memcpy(pk_buf, pk_hex, 64u);
+    pk_buf[64] = '\0';
+    if (!engram_ed25519_from_hex(pk_buf, embedded_pk, 32u)) {
         res.reason = "invalid_pubkey_hex";
         res.wall_ms = engram_os_now_ms() - t0;
         return res;
@@ -95,7 +98,10 @@ static inline EngramCertVerifyResult engram_verify_cert_buffer(
         return res;
     }
     uint8_t sig[64];
-    if (!engram_ed25519_from_hex(sig_hex, sig, 64u)) {
+    char sig_buf[129];
+    memcpy(sig_buf, sig_hex, 128u);
+    sig_buf[128] = '\0';
+    if (!engram_ed25519_from_hex(sig_buf, sig, 64u)) {
         res.reason = "invalid_sig_hex";
         res.wall_ms = engram_os_now_ms() - t0;
         return res;

@@ -36,7 +36,9 @@ jobs:
           ./engram status _ci_u3/org.jsonl _ci_u3/org.engram --pubkey _ci_u3/org.pub | grep -Fq '"signature":"VALID"'
           ./engram list _ci_u3/repo.jsonl | grep -Fq '"count":2'
           ./engram diff _ci_u3/org.jsonl _ci_u3/repo.jsonl | grep -Fq '"added":2'
-          ./engram merge-jsonl _ci_u3/org.jsonl _ci_u3/org.jsonl _ci_u3/repo.jsonl --out _ci_u3/merged.jsonl | grep -Fq '"ok":true'
+          ./engram inspect _ci_u3/org.engram --json | grep -Fq '"ok":true'
+          ./engram export _ci_u3/org.engram --format jsonl --out _ci_u3/exported.jsonl | grep -Fq '"ok":true'
+          ./engram merge _ci_u3/org.engram _ci_u3/repo.engram --out _ci_u3/merged.engram --strategy newer --json | grep -Fq '"ok":true'
           ./engram remember _ci_u3/fleet/repo_a/.engram/blocks.jsonl cust_42 "GDPR customer_id=CUST-42 email alice@example.invalid"
           ./engram remember _ci_u3/fleet/repo_a/.engram/blocks.jsonl keep_rule "Retain port 8080 rule after fleet erasure"
           ./engram compile _ci_u3/fleet/repo_a/.engram/blocks.jsonl _ci_u3/fleet/repo_a/.engram/project.engram
@@ -67,7 +69,7 @@ jobs:
           ./engram doctor _ci_u3/doc_ws --json | grep -Fq '"healthy":true'
           ./engram model list | grep -Fq '"offline_fallback":"lexical_norm_fastpath_ready"'
           ./engram model verify _ci_u3/org.pub --sha256 "$(sha256sum _ci_u3/org.pub | awk '{print $1}')" | grep -Fq '"valid":true'
-          python3 -c 'import json, pathlib; m=json.loads(pathlib.Path("models_manifest.json").read_text()); assert len(m["models"])==2 and all(len(x["sha256"])==64 and "/" not in x["file"] and x["url"].startswith("https://huggingface.co/DotEngram/engram-1") for x in m["models"]); print("MANIFEST_2MODEL_DOTENGRAM_OK")'
+          python3 -c 'import json, pathlib; m=json.loads(pathlib.Path("models_manifest.json").read_text()); assert len(m["models"])==2 and all(len(x["sha256"])==64 and "/" not in x["filename"] and x["url"].startswith("https://huggingface.co/DotEngram/engram-1") for x in m["models"]); print("MANIFEST_2MODEL_DOTENGRAM_OK")'
           sh -n install.sh && sh install.sh --dry-run | grep -Fq "https://github.com/DotEngram/engram"
           mkdir -p _ci_u3/setup_ws && printf '# Rules\n- Always enforce TLS 1.3 on port 8443.\n' > _ci_u3/setup_ws/CLAUDE.md
           ./engram setup --dir _ci_u3/setup_ws --dry-run --json | grep -Fq '"dry_run":true'
@@ -177,7 +179,9 @@ jobs:
           engram.exe status _win_u3_test\org.jsonl _win_u3_test\org.engram --as-of 2026-06-01 --pubkey _win_u3_test\org.pub
           engram.exe list _win_u3_test\org.jsonl --as-of 2026-06-01 --scope bsl:2
           engram.exe diff _win_u3_test\org.jsonl _win_u3_test\repo.jsonl --as-of 2026-06-01
-          engram.exe merge-jsonl _win_u3_test\org.jsonl _win_u3_test\org.jsonl _win_u3_test\repo.jsonl --out _win_u3_test\merged.jsonl
+          engram.exe inspect _win_u3_test\org.engram --json
+          engram.exe export _win_u3_test\org.engram --format jsonl --out _win_u3_test\exported.jsonl
+          engram.exe merge _win_u3_test\org.engram _win_u3_test\repo.engram --out _win_u3_test\merged.engram --strategy newer --json
           engram.exe remember _win_u3_test\fleet\repo_a\.engram\blocks.jsonl cust_42 "GDPR customer_id=CUST-42 email alice@example.invalid"
           engram.exe compile _win_u3_test\fleet\repo_a\.engram\blocks.jsonl _win_u3_test\fleet\repo_a\.engram\project.engram
           engram.exe fleet-forget --root _win_u3_test\fleet --id CUST-42 --sign-key _win_u3_test\org.priv --cert-out _win_u3_test\cert.json
