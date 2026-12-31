@@ -8983,7 +8983,7 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
                         } else {
                             CartEgbSearchRes hres;
                             (void)cart_search_long_prompt_c11(&cart, has_model ? &mcp_bm : NULL, NULL,
-                                                              clean_p, cpl, 0ULL, 0ULL, &qf, 3, 0, &hres, NULL, 0u);
+                                                              clean_p, cpl, 0ULL, 0ULL, &qf, 3, 1, &hres, NULL, 0u);
                             int out_top3[3] = {-1, -1, -1};
                             int n_out = 0;
                             for (int k = 0; k < hres.n && k < 3; ++k) out_top3[n_out++] = hres.ids[k];

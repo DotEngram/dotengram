@@ -2358,7 +2358,7 @@ int main(int argc, char **argv) {
         const char *org_p = NULL, *org_pk = NULL, *repo_p = NULL;
         const char *dir_s = "-", *br_s = "-", *w_p = NULL, *tk_p = NULL;
         const char *as_of_s = NULL, *scope_s = NULL, *wi_head_p = NULL;
-        int wi_enabled = 0, neural_always = 0;
+        int wi_enabled = 0, neural_always = 1, lexical_only = 0;
         int use_adaptive = 0, hops_mode = 1, max_hops = ENGRAM_MAX_HOPS_HARD;
         int max_tokens = ENGRAM_MAX_TOKENS_HARD, top_k_mode = 3;
         float elbow_ratio = ENGRAM_DEFAULT_ELBOW_RAT;
@@ -2370,6 +2370,8 @@ int main(int argc, char **argv) {
             else if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc) { repo_p = argv[++i]; }
             else if ((strcmp(argv[i], "--weights") == 0 || strcmp(argv[i], "--model") == 0) && i + 1 < argc) { w_p = argv[++i]; }
             else if (strcmp(argv[i], "--neural-always") == 0) { neural_always = 1; }
+            else if (strcmp(argv[i], "--fast-bypass") == 0) { neural_always = 0; }
+            else if (strcmp(argv[i], "--lexical-only") == 0) { lexical_only = 1; }
             else if (strcmp(argv[i], "--tok") == 0 && i + 1 < argc) { tk_p = argv[++i]; }
             else if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) { dir_s = argv[++i]; }
             else if (strcmp(argv[i], "--branch") == 0 && i + 1 < argc) { br_s = argv[++i]; }
@@ -2405,6 +2407,10 @@ int main(int argc, char **argv) {
                     else if (pos == 1) { br_s = argv[i]; pos++; }
                 }
             }
+        }
+        char auto_enrich_m[1088];
+        if (!w_p && !lexical_only && engram_find_default_model_path(auto_enrich_m, sizeof(auto_enrich_m))) {
+            w_p = auto_enrich_m;
         }
         if (carts_csv) {
             if (!prompt_s) { print_usage(argv[0]); return 1; }

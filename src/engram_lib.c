@@ -1654,7 +1654,9 @@ ENGRAM_API int engram_enrich_with_model(
         return 0;
     }
 
-    int neural_always = (opts && opts->neural_always) ? 1 : 0;
+    /* Run the 20M local model on every turn by default whenever a model handle is provided
+     * (unless caller explicitly requested a lexical bypass threshold via opts->bypass_score > 0). */
+    int neural_always = (opts && opts->bypass_score > 0.0f && !opts->neural_always) ? 0 : 1;
     float def_b_score = cart_handle->noise.noise_floor * 2.2f;
     if (def_b_score < 2.80f) def_b_score = 2.80f;
     float b_score = (opts && opts->bypass_score > 0.0f) ? opts->bypass_score : def_b_score;
