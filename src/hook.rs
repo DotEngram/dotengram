@@ -207,7 +207,17 @@ pub fn extract_clean_prompt(raw: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).trim().to_string()
+    let mut cleaned = String::from_utf8_lossy(&out).trim().to_string();
+    // Unwrap a single matching pair of outer straight double quotes (e.g. OpenCode 1.x `opencode run "..."`
+    // or copy-pasted quoted prompts) while leaving attributed/multi-quote text untouched.
+    if cleaned.len() >= 4
+        && cleaned.starts_with('"')
+        && cleaned.ends_with('"')
+        && !cleaned[1..cleaned.len() - 1].contains('"')
+    {
+        cleaned = cleaned[1..cleaned.len() - 1].trim().to_string();
+    }
+    cleaned
 }
 
 pub fn find_cartridge(cwd: &str, cart_opt: Option<&Path>) -> Option<PathBuf> {
@@ -913,13 +923,22 @@ pub fn cmd_hook_ex(
         save_action.to_string()
     };
 
+    let undo_hint = if cap_out.saved {
+        " \u{00B7} undo: dotengram undo"
+    } else {
+        ""
+    };
+
     let badge_line = match (&handoff_opt, !status_parts.is_empty()) {
         (Some(rh), true) => format!(
-            "\u{25CF} DotEngram \u{00B7} {} \u{00B7} {} ({:.2} ms)",
-            rh.badge_summary, status_parts, ms
+            "\u{25CF} DotEngram \u{00B7} {} \u{00B7} {} ({:.2} ms){}",
+            rh.badge_summary, status_parts, ms, undo_hint
         ),
         (Some(rh), false) => format!("\u{25CF} DotEngram \u{00B7} {}", rh.badge_summary),
-        (None, true) => format!("\u{25CF} DotEngram \u{00B7} {} ({:.2} ms)", status_parts, ms),
+        (None, true) => format!(
+            "\u{25CF} DotEngram \u{00B7} {} ({:.2} ms){}",
+            status_parts, ms, undo_hint
+        ),
         (None, false) => String::new(),
     };
 

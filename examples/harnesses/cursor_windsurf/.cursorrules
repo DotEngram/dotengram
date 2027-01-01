@@ -1,9 +1,0 @@
-# .cursorrules — Minimal 15-Line `.engram` Shim (Cursor / Windsurf)
-
-- This workspace stores curated invariants, API contracts, and live `v1 -> v2` decisions in `.dotengram/`.
-- Call MCP tool `dotengram_enrich` with the user's question (passing `as_of` and `scope_tags` when relevant) before making edits or answering policy questions.
-- Treat retrieved `.engram` blocks as authoritative current truth; do not rely on stale comments or outdated docs when `.engram` specifies a newer version.
-- After changing a project rule, threshold, or protocol, call `dotengram_remember` with the same `key` to atomically supersede `v1 -> v2` (`0.0%` stale leak), or enable the `Stop` hook (`dotengram capture-hook --jsonl .dotengram/blocks.jsonl --cart .dotengram/project.engram`) for passive rule capture.
-- Before resetting context, run `/save` (`dotengram save latest --compact`) to write an adaptive `HANDOFF.md`; boot fresh threads with `/resume` (`dotengram resume latest`).
-- Never store credentials or PII; if any secret enters a slot, shred it via `dotengram_forget` (`0` recoverable bytes on disk).
-- Run `dotengram ci-check .dotengram/blocks.jsonl` and `dotengram doctor . .dotengram/blocks.jsonl` before merging PRs.

@@ -1,0 +1,62 @@
+name: Bug report
+description: Report a bug in DotEngram (CLI, hooks, MCP, recall, or installer)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in this early release! Please include your tool versions and `dotengram doctor` output so we can reproduce it quickly.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe what you expected vs. what happened.
+      placeholder: "Saved a rule in OpenCode, asked Codex about it, and it wasn't recalled..."
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: OS & architecture
+      placeholder: "e.g. macOS 15.3 (arm64), Ubuntu 24.04 (x86_64), Windows 11 (x86_64)"
+    validations:
+      required: true
+
+  - type: input
+    id: tool_version
+    attributes:
+      label: Coding tool(s) & version
+      placeholder: "e.g. codex-cli 0.180.0, opencode 1.18.28, claude 2.x, cursor 0.x"
+    validations:
+      required: true
+
+  - type: input
+    id: dotengram_version
+    attributes:
+      label: DotEngram version
+      description: Output of `dotengram --version`
+      placeholder: "e.g. dotengram 1.0.0 (ARM64_NEON_RUST)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: Output of `dotengram doctor`
+      description: Run `dotengram doctor` inside the affected project and paste the output (redact any private paths if needed).
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands or prompts that trigger the problem.
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: false

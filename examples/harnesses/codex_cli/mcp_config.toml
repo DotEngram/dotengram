@@ -1,4 +1,0 @@
-# Drop into ~/.codex/config.toml (zero-daemon local stdio MCP)
-[mcp_servers.dotengram]
-command = "dotengram"
-args = ["mcp"]

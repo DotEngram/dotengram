@@ -104,7 +104,39 @@ jobs:
           python3 -m py_compile integrations/python/engram_sdk.py
           bash -n integrations/harnesses/git-hooks/post-commit
           python3 -c 'import sys, tempfile, pathlib; sys.path.insert(0, "integrations/python"); from engram_sdk import EngramCLI, EngramCartridge; d=tempfile.TemporaryDirectory(); p=pathlib.Path(d.name); cli=EngramCLI("./dotengram"); jl=p/"b.jsonl"; c=p/"b.engram"; assert cli.remember(jl,"k","v2 limit 99")["ok"]; assert cli.compile(jl,c)["ok"]; h=EngramCartridge.open(c, binary="./dotengram"); r=h.enrich("limit?"); assert r["count"]>=1 and "99" in r["blocks"][0]; h.close(); d.cleanup(); print("INTEGRATIONS_PY_OK")'
-          if command -v node >/dev/null 2>&1; then node --check integrations/node/engram.mjs && echo "INTEGRATIONS_NODE_SYNTAX_OK"; fi
+          if command -v node >/dev/null 2>&1; then
+            node --check integrations/node/engram.mjs
+            node --input-type=module -e '
+              import assert from "node:assert/strict";
+              import fs from "node:fs";
+              import os from "node:os";
+              import path from "node:path";
+              import { EngramCLI, EngramMcpClient } from "./integrations/node/engram.mjs";
+              const td = fs.mkdtempSync(path.join(os.tmpdir(), "dotengram-node-ci-"));
+              try {
+                const jl = path.join(td, "b.jsonl");
+                const ct = path.join(td, "b.engram");
+                const cli = new EngramCLI("./dotengram");
+                assert.equal(cli.remember(jl, "k", "v2 limit 99").ok, true);
+                assert.equal(cli.compile(jl, ct).ok, true);
+                const enr = cli.enrich(ct, "limit?");
+                assert.ok(enr.blocks && enr.blocks.some((b) => String(b).includes("99")));
+                const mcp = new EngramMcpClient(jl, ct, { binary: "./dotengram" });
+                try {
+                  await mcp.initialize();
+                  const tools = await mcp.listTools();
+                  assert.ok(tools.tools.some((t) => t.name === "dotengram_enrich"));
+                  const r = await mcp.enrich("limit?");
+                  assert.ok(JSON.stringify(r).includes("99"));
+                } finally {
+                  mcp.close();
+                }
+                console.log("INTEGRATIONS_NODE_RUNTIME_OK");
+              } finally {
+                fs.rmSync(td, { recursive: true, force: true });
+              }
+            '
+          fi
 
   macos:
     runs-on: macos-latest

@@ -14,7 +14,7 @@ Everything inside this repository is Apache-2.0-licensed — providing an explic
   - `src/security.rs` `2048`-bit trigram Bloom prompt-injection & exfiltration firewall (`80/80` evasion suite).
   - Pure-Rust RFC 8032 Ed25519 signing (`keygen`, `sign`, `verify`, `ed25519-selftest`) and immutable `--org`/`--repo` RBAC + up to 8-cartridge federation (`--carts`).
   - FIPS 180-4 SHA-256 hash-chained SOC2 `.dotengram/audit.jsonl` + `audit-verify` + single-host `fleet-forget` & signed GDPR Erasure Certificates (`verify-cert`).
-- **Domain Normalizer (`src/norm.rs`) & Multi-Agent Harnesses:** Case-sensitive SI units, signed temperatures, legal/finance clauses, LaTeX math, zero-dependency Python SDK (`integrations/python/engram_sdk.py` / `sdk/python/engram.py`, PyPI: `dotengram`), zero-dependency Node.js SDK (`integrations/node/engram.mjs`, npm: `dotengram`), and drop-in templates for Claude Code, OpenCode, Codex CLI, Gemini, Cursor, Windsurf, and generic MCP clients.
+- **Domain Normalizer (`src/norm.rs`) & Multi-Agent Harnesses:** Case-sensitive SI units, signed temperatures, legal/finance clauses, LaTeX math, in-repo zero-dependency Python wrappers (`integrations/python/engram_sdk.py`, `sdk/python/engram.py`), in-repo zero-dependency Node.js wrapper (`integrations/node/engram.mjs`), and drop-in templates for Claude Code, OpenCode (v1.x & v2.x), Codex CLI, Gemini, Cursor, and Windsurf.
 - **No Artificial Ceilings:** Unlimited blocks (`250,000+` verified), unlimited repositories, unlimited queries, zero tracking, zero account required.
 
 ---

@@ -11,6 +11,44 @@ use crate::hygiene::{
 use crate::model_mgr::{check_model_header, find_default_model_path};
 use crate::os::{is_regular_nosymlink, now_ms, write_atomic_durable};
 
+fn shell_quote(p: &Path) -> String {
+    let s = p.display().to_string();
+    if s.is_empty()
+        || s.bytes().any(|b| {
+            !matches!(
+                b,
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b':' | b'~'
+            )
+        })
+    {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    } else {
+        s
+    }
+}
+
+fn is_path_writable(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(cs) = CString::new(p.as_os_str().as_bytes()) else {
+            return false;
+        };
+        unsafe { libc::access(cs.as_ptr(), libc::W_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        if p.is_dir() {
+            fs::metadata(p)
+                .map(|m| !m.permissions().readonly())
+                .unwrap_or(false)
+        } else {
+            fs::OpenOptions::new().write(true).open(p).is_ok()
+        }
+    }
+}
+
 pub fn clean_orphans(dir: &Path) -> usize {
     let Ok(rd) = fs::read_dir(dir) else {
         return 0;
@@ -172,7 +210,15 @@ pub fn cmd_doctor(
 
     let mut issues = 0i32;
     let mut warnings = 0i32;
-    let mut rems: Vec<&'static str> = Vec::new();
+    let mut rems: Vec<String> = Vec::new();
+
+    let eff_jpath: PathBuf = if !jpath.as_os_str().is_empty() {
+        jpath.to_path_buf()
+    } else if cpath.file_name().is_some_and(|n| n == "me.engram") {
+        cpath.with_file_name("me.jsonl")
+    } else {
+        cpath.with_file_name("blocks.jsonl")
+    };
 
     // 1. CRT3 & NFL1
     let mut crt_ok = false;
@@ -194,11 +240,27 @@ pub fn cmd_doctor(
         if !c.is_v3 || !crt_nfl.is_finite() || crt_nfl < 0.0 {
             crt_ok = false;
             issues += 1;
-            rems.push("Recompile cartridge to CRT3+NFL1: dotengram compile .dotengram/blocks.jsonl .dotengram/project.engram");
+            rems.push(format!(
+                "Recompile cartridge to CRT3+NFL1: dotengram compile {} {}",
+                shell_quote(&eff_jpath),
+                shell_quote(cpath)
+            ));
         }
     } else {
         issues += 1;
-        rems.push("Missing or corrupt cartridge: run dotengram compile .dotengram/blocks.jsonl .dotengram/project.engram");
+        if eff_jpath.is_file() {
+            rems.push(format!(
+                "Missing or corrupt cartridge: run dotengram compile {} {}",
+                shell_quote(&eff_jpath),
+                shell_quote(cpath)
+            ));
+        } else {
+            rems.push(format!(
+                "Missing or corrupt cartridge at {} (source {} not found): run dotengram setup or dotengram init",
+                shell_quote(cpath),
+                shell_quote(&eff_jpath)
+            ));
+        }
     }
 
     // 2. SOC2 Audit
@@ -216,7 +278,10 @@ pub fn cmd_doctor(
         audit_err = avr.error_reason;
         if !audit_valid {
             issues += 1;
-            rems.push("Audit log chain broken: inspect tampered line via dotengram audit-verify .dotengram/audit.jsonl");
+            rems.push(format!(
+                "Audit log chain broken: inspect tampered line via dotengram audit-verify {}",
+                shell_quote(&apath)
+            ));
         }
     }
 
@@ -241,12 +306,12 @@ pub fn cmd_doctor(
             };
             if !org_valid {
                 issues += 1;
-                rems.push("Org Ed25519 signature invalid: re-sign with trusted org key");
+                rems.push("Org Ed25519 signature invalid: re-sign with trusted org key".to_string());
             }
         } else {
             org_valid = false;
             issues += 1;
-            rems.push("Org cartridge specified without --org-pubkey: supply Ed25519 public key");
+            rems.push("Org cartridge specified without --org-pubkey: supply Ed25519 public key".to_string());
         }
     }
 
@@ -255,18 +320,24 @@ pub fn cmd_doctor(
     let (gi_ok, gi_usage, gi_arch) = check_gitignore(&edir);
     if usage_st < 0 {
         issues += 1;
-        rems.push("Corrupt .dotengram/usage.bin: delete and allow dotengram enrich to recreate cleanly");
+        rems.push(format!(
+            "Corrupt {}: delete it and allow dotengram enrich to recreate cleanly",
+            shell_quote(&edir.join("usage.bin"))
+        ));
     }
     if !gi_ok && is_repo_edir {
         warnings += 1;
-        rems.push("Update .dotengram/.gitignore to ignore usage.bin and archive.jsonl (run dotengram init)");
+        rems.push("Update .dotengram/.gitignore to ignore usage.bin and archive.jsonl (run dotengram doctor --fix)".to_string());
     }
 
     // 5. Orphans
     let (orphan_cnt, first_orphan) = count_orphans(&edir);
     if orphan_cnt > 0 {
         warnings += 1;
-        rems.push("Orphan .tmp files found in .dotengram/: remove stale *.tmp files safely");
+        rems.push(format!(
+            "Orphan .tmp files found in {}: remove stale *.tmp files safely (or run dotengram doctor --fix)",
+            shell_quote(&edir)
+        ));
     }
 
     // 6. Hygiene scan
@@ -340,12 +411,17 @@ pub fn cmd_doctor(
     }
     if hyg_dups > 0 || hyg_dead > 0 || hyg_conf > 0 {
         warnings += 1;
-        rems.push("Run dotengram hygiene .dotengram/blocks.jsonl .dotengram/project.engram --auto to clean duplicates/conflicts");
+        rems.push(format!(
+            "Run dotengram hygiene {} {} --auto to clean duplicates/conflicts",
+            shell_quote(&eff_jpath),
+            shell_quote(cpath)
+        ));
     }
 
     // 7. Model header check
     let mut model_checked = false;
     let mut model_valid = true;
+    let mut model_missing_for_cart = false;
     let mut model_fmt = "none";
     let (mut m_dim, mut m_layers, mut m_eb, mut m_lb) = (0u32, 0u32, 0u32, 0u32);
     let eff_model = model_opt
@@ -363,7 +439,7 @@ pub fn cmd_doctor(
             model_valid = false;
             model_fmt = "invalid";
             issues += 1;
-            rems.push("Model header corrupt or unreadable: re-download via dotengram model pull");
+            rems.push("Model header corrupt or unreadable: re-download via dotengram model pull engram-1".to_string());
         }
     }
 
@@ -372,16 +448,63 @@ pub fn cmd_doctor(
     if model_checked && model_valid && model.is_none() {
         model_valid = false;
         issues += 1;
-        rems.push("Could not load the model");
+        rems.push("Could not load the local AI model: re-download via dotengram model pull engram-1".to_string());
     }
     let mut model_match = true;
-    if let (Some(ref cart), Some(ref bm)) = (&loaded_cart, &model) {
-        if cart.has_model_meta && cart.k_dim > 0 && !cart.matches_model(bm) {
-            model_match = false;
-            issues += 1;
-            rems.push("Cartridge embeddings were compiled with a different model; recompile or run dotengram model use <model>");
+    if let Some(ref cart) = loaded_cart {
+        if cart.has_model_meta && cart.k_dim > 0 {
+            if let Some(ref bm) = model {
+                if !cart.matches_model(bm) {
+                    model_match = false;
+                    issues += 1;
+                    rems.push("Cartridge embeddings were compiled with a different model; recompile or run dotengram model use <model>".to_string());
+                }
+            } else if eff_model.is_none() && crt_model_fmt != "none" {
+                let suggested_model = if crt_model_fmt == "EGB2" {
+                    "engram-1-multilingual"
+                } else {
+                    "engram-1"
+                };
+                model_match = false;
+                model_missing_for_cart = true;
+                warnings += 1;
+                rems.push(format!(
+                    "Local AI model missing (cartridge uses {}; running in lexical fallback): run dotengram model pull {}",
+                    crt_model_fmt, suggested_model
+                ));
+            }
         }
     }
+
+    // 8. Write access check (for writable project/personal/source-backed mounts)
+    let expect_writable = loc.kind != "mounted" || loc.source.is_some();
+    let mut writable_ok = true;
+    if expect_writable {
+        let mut unwritable: Vec<PathBuf> = Vec::new();
+        if edir.exists() && !is_path_writable(&edir) {
+            unwritable.push(edir.clone());
+        }
+        if cpath.exists() && !is_path_writable(cpath) {
+            unwritable.push(cpath.to_path_buf());
+        }
+        if eff_jpath.exists() && !is_path_writable(&eff_jpath) {
+            unwritable.push(eff_jpath.clone());
+        }
+        if !unwritable.is_empty() {
+            writable_ok = false;
+            warnings += 1;
+            let targets = unwritable
+                .iter()
+                .map(|p| shell_quote(p))
+                .collect::<Vec<_>>()
+                .join(" ");
+            rems.push(format!(
+                "Memory storage is not writable (saves will fail): run chmod u+w {}",
+                targets
+            ));
+        }
+    }
+
     let mut probe = "empty";
     if let Some(ref cart) = loaded_cart {
         let qf = crate::temporal::QueryFilter::init(None, None, true).unwrap();
@@ -396,11 +519,11 @@ pub fn cmd_doctor(
     }
     if probe == "miss" {
         issues += 1;
-        rems.push("No matching slot in retrieval probe. Check model and validity dates.");
+        rems.push("No matching slot in retrieval probe. Check model and validity dates.".to_string());
     }
     if loc.candidate.is_some() {
         warnings += 1;
-        rems.push("Inspect the project cartridge before approving it with dotengram mount");
+        rems.push("Inspect the project cartridge before approving it with dotengram mount".to_string());
     }
     let healthy = issues == 0 && warnings == 0;
     let ms = now_ms() - t0;
@@ -421,6 +544,7 @@ pub fn cmd_doctor(
             "handoff_ready": handoff_ready,
             "retrieval": probe,
             "model_match": model_match,
+            "writable": writable_ok,
             "configured": integrations.into_iter().collect::<std::collections::BTreeMap<_,_>>(),
             "healthy": healthy,
             "issues": issues,
@@ -518,7 +642,9 @@ pub fn cmd_doctor(
         );
         println!(
             "  [7] Model:      {} ({}, dim={}, cart={}, match={})",
-            if !model_checked {
+            if model_missing_for_cart {
+                "MISSING"
+            } else if !model_checked {
                 "skipped"
             } else if model_valid && model_match {
                 "OK"
@@ -528,8 +654,21 @@ pub fn cmd_doctor(
             model_fmt,
             m_dim,
             crt_model_fmt,
-            if model_match { "yes" } else { "MISMATCH" }
+            if model_match {
+                "yes"
+            } else if model_missing_for_cart {
+                "NO"
+            } else {
+                "MISMATCH"
+            }
         );
+        if !expect_writable {
+            println!("  [8] Access:     read-only mount");
+        } else if writable_ok {
+            println!("  [8] Access:     OK (writable)");
+        } else {
+            println!("  [8] Access:     READ-ONLY (cannot save)");
+        }
         for r in &rems {
             println!("  -> Fix: {}", r);
         }

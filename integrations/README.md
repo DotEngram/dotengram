@@ -16,7 +16,8 @@ In interactive terminals, the slim POSIX `install.sh` downloads the SHA-256-veri
 | :--- | :--- | :--- | :--- |
 | **Claude Code** | `~/.claude/settings.json`, `~/.claude.json` | `UserPromptSubmit` (`dotengram hook --agent claude-code`) + `mcpServers.dotengram` (`dotengram mcp`) | Also adds `SessionStart`, `Stop` + `dotengram handoff enable` |
 | **Codex CLI** | `~/.codex/hooks.json`, `~/.codex/config.toml` | `UserPromptSubmit` (`dotengram hook --agent codex`) + `[mcp_servers.dotengram]` (`dotengram mcp`) | Also adds `SessionStart`, `Stop` + `dotengram handoff enable` |
-| **OpenCode v2** | `~/.config/opencode/plugins/dotengram/` | Zero-click v2 plugin (`dotengram.js` + `package.json`, `dotengram hook --agent opencode`) | Respects `dotengram handoff enable` / `DOTENGRAM_HANDOFF=1` |
+| **OpenCode v1.x** | `~/.config/opencode/plugins/dotengram.js` | Auto-fire v1 plugin (`dotengram hook --agent opencode`) | Respects `dotengram handoff enable` / `DOTENGRAM_HANDOFF=1` |
+| **OpenCode v2.x** | `~/.config/opencode/plugins/dotengram/` | Auto-fire v2 plugin (`dotengram.js` + `package.json`, `dotengram hook --agent opencode`) | Respects `dotengram handoff enable` / `DOTENGRAM_HANDOFF=1` |
 | **Gemini CLI** | `~/.gemini/settings.json` | `BeforeAgent` (`dotengram hook --agent gemini`) | Respects `dotengram handoff enable` / `DOTENGRAM_HANDOFF=1` |
 | **Gemini / T3 Code** | `~/.gemini/config/hooks.json` | `PreInvocation` (`dotengram hook`) | Respects `dotengram handoff enable` / `DOTENGRAM_HANDOFF=1` |
 | **Cursor** | `~/.cursor/mcp.json` | `mcpServers.dotengram` (`dotengram mcp`) | Manual `dotengram_save` / `dotengram_resume` MCP tools |
@@ -72,20 +73,21 @@ If you prefer manual setup instead of `install.sh` / `--connect-only`:
   - Copy `hooks.json` to `~/.codex/hooks.json` (`UserPromptSubmit` → `dotengram hook --agent codex`, ~4 ms, zero Python; add `SessionStart`/`Stop` + `dotengram handoff enable` only if opting in to automatic handoff).
   - Add `[mcp_servers.dotengram]` (`command = "dotengram"`, `args = ["mcp"]`) to `~/.codex/config.toml`.
   - **One-time safe approval:** Open `codex`, run `/hooks` once to approve `~/.codex/hooks.json`, and exit. After that, Codex auto-fires DotEngram in normal safe mode (including inside T3 Code Codex threads).
-- **OpenCode v2 (`integrations/harnesses/opencode/`):**
-  - Copy the contents of `integrations/harnesses/opencode/`, including `package.json`, to `~/.config/opencode/plugins/dotengram/`. Remove any legacy standalone `plugins/dotengram.js` to avoid duplicate hooks. Restart OpenCode.
+- **OpenCode (`integrations/harnesses/opencode/`):**
+  - **OpenCode v1.x:** Copy `dotengram-v1.js` to `~/.config/opencode/plugins/dotengram.js`.
+  - **OpenCode v2.x:** Copy `dotengram.js` and `package.json` to `~/.config/opencode/plugins/dotengram/` and remove any legacy top-level `plugins/dotengram.js` to avoid duplicate hooks. Restart OpenCode. (`dotengram connect` detects your OpenCode major version automatically.)
 - **Gemini CLI (`integrations/harnesses/gemini-cli/settings.json`):**
   - Merge `integrations/harnesses/gemini-cli/settings.json` into `~/.gemini/settings.json` (`BeforeAgent` → `dotengram hook --agent gemini`).
 - **PreInvocation clients (`integrations/harnesses/gemini-antigravity/hooks.json`):**
   - Use `integrations/harnesses/gemini-antigravity/hooks.json` with clients that load `~/.gemini/config/hooks.json`.
 - **Cursor / Windsurf (`integrations/harnesses/cursor-windsurf/mcp.json`):**
   - Drop into `~/.cursor/mcp.json` (or `.cursor/mcp.json`) for local stdio MCP (`dotengram mcp`).
-- **Git `post-commit` Hook (`integrations/harnesses/git-hooks/post-commit`):**
+- **Git `post-commit` Hook (`integrations/harnesses/git-hooks/post-commit`, optional manual template — syntax-checked in CI):**
   - Keeps your repository map and `.dotengram/project.engram` fresh on every commit.
 
 ---
 
-## Programmatic SDKs
+## Programmatic SDKs (In-Repo Source Modules — Not Yet Published on PyPI/npm)
 
-- **Python (`integrations/python/engram_sdk.py`, PyPI: `dotengram`):** Zero-dependency Python wrapper for local in-process recall, multi-cartridge sharing, and CLI helpers (`setup`, `remember`, `forget`, `save`, `resume`, `export`, `merge`).
-- **Node.js (`integrations/node/engram.mjs`, npm: `dotengram`):** Zero-dependency ES module (`Node >= 18`) with both `EngramCLI` and a local stdio MCP client (`EngramMcpClient`).
+- **Python (`sdk/python/engram.py`, `integrations/python/engram_sdk.py` — runtime-tested in CI):** Zero-dependency Python wrappers for local recall, multi-cartridge sharing, and CLI helpers (`setup`, `remember`, `forget`, `save`, `resume`, `export`, `merge`).
+- **Node.js (`integrations/node/engram.mjs` — runtime-tested in CI):** Zero-dependency ES module (`Node >= 18`) with both `EngramCLI` and a local stdio MCP client (`EngramMcpClient`).

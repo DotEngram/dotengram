@@ -669,6 +669,12 @@ fn is_qual_stop(w: &str) -> bool {
             | "my"
             | "your"
             | "their"
+            | "we"
+            | "you"
+            | "they"
+            | "he"
+            | "she"
+            | "it"
             | "this"
             | "that"
             | "these"
@@ -800,6 +806,38 @@ fn extract_target_qualifiers(text: &str) -> Vec<String> {
                 break;
             }
             let rest = &low[pos..];
+            // Skip whole-repo framing phrases ("in this repo we always...", "for this project, ...")
+            // so a leading repo-wide phrase never leaks the main verb clause into scope qualifiers.
+            const REPO_WIDE_PREFIXES: &[&str] = &[
+                "this repo",
+                "the repo",
+                "our repo",
+                "this repository",
+                "the repository",
+                "our repository",
+                "this project",
+                "the project",
+                "our project",
+                "this codebase",
+                "the codebase",
+                "our codebase",
+                "this workspace",
+                "the workspace",
+                "our workspace",
+                "here",
+            ];
+            let is_repo_wide = REPO_WIDE_PREFIXES.iter().any(|pfx| {
+                rest.strip_prefix(pfx).is_some_and(|after| {
+                    after.is_empty()
+                        || after
+                            .as_bytes()
+                            .first()
+                            .is_some_and(|&b| !b.is_ascii_alphanumeric() && b != b'-' && b != b'_')
+                })
+            });
+            if is_repo_wide {
+                continue;
+            }
             // Cut at clause / preposition boundaries
             let mut end = rest.len();
             for stop in [

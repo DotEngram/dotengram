@@ -22,10 +22,19 @@ import { join } from "node:path";
 const installed = join(homedir(), ".local", "bin", "dotengram");
 const DOTENGRAM_BIN = process.env.DOTENGRAM_BIN || (existsSync(installed) ? installed : "dotengram");
 
+function unwrapOuterQuotes(s) {
+  if (s.length >= 4 && s.startsWith('"') && s.endsWith('"') && !s.slice(1, -1).includes('"')) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 function extractPromptText(p) {
   if (typeof p === "string") return p.trim();
   if (Array.isArray(p)) return p.map(extractPromptText).filter(Boolean).join("\n").trim();
   if (p && typeof p === "object") {
+    if (p.synthetic) return "";
+    if (p.type && p.type !== "text") return "";
     if (typeof p.text === "string" && p.text.trim()) return p.text.trim();
     if (Array.isArray(p.parts)) return extractPromptText(p.parts);
     if (Array.isArray(p.content)) return extractPromptText(p.content);
@@ -38,7 +47,7 @@ function extractLastUserText(messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (!m || m.role !== "user") continue;
-    const text = extractPromptText(m);
+    const text = unwrapOuterQuotes(extractPromptText(m));
     if (text) return text;
   }
   return "";
@@ -112,7 +121,7 @@ export default {
     };
 
     await ctx.session.hook("prompt", ({ sessionID, messageID, prompt }) => {
-      const text = extractPromptText(prompt);
+      const text = unwrapOuterQuotes(extractPromptText(prompt));
       if (text.length < 3 || text.startsWith("Generate a title")) return;
       if (pendingBySession.size >= 64) pendingBySession.delete(pendingBySession.keys().next().value);
       pendingBySession.set(sessionID, {

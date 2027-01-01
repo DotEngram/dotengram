@@ -4358,3 +4358,250 @@ fn test_opencode_v1_v2_wiring_and_uniform_display_mode() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_app1_quoted_prompt_and_leading_repo_supersede() {
+    let dir = temp_dir("app1_quote_sup");
+    let home = dir.join("home");
+    let repo = dir.join("repo");
+    fs::create_dir_all(home.join(".dotengram/models")).unwrap();
+    fs::create_dir_all(repo.join(".git")).unwrap();
+
+    // Unit check: leading "in this repo" must NOT leak the main clause into scope qualifiers,
+    // while genuinely scoped rules with leading "in this repo" MUST still coexist.
+    assert!(
+        dotengram::supersede::should_auto_supersede_captured_rule(
+            "cap_in_we_25ed",
+            "Remember that in this repo we always deploy with flyctl instead of heroku.",
+            "",
+            0,
+            0,
+            "cap_alway_deploy_0f74",
+            "From now on, always deploy with railway instead of flyctl in this repo.",
+            "",
+            0,
+            0,
+        ),
+        "leading 'in this repo' flyctl rule must be superseded by railway replacement"
+    );
+    assert!(
+        !dotengram::supersede::should_auto_supersede_captured_rule(
+            "cap_web_1",
+            "In this repo, always use pnpm instead of npm for the frontend web app.",
+            "",
+            0,
+            0,
+            "cap_cli_2",
+            "In this repo, always use bun instead of npm for CLI build scripts.",
+            "",
+            0,
+            0,
+        ),
+        "different sub-scopes with leading 'in this repo' must still coexist"
+    );
+
+    // End-to-end hook check with optional neural engram-1 model (or lexical fallback)
+    let has_en = std::env::var("DOTENGRAM_TEST_MODEL_EN")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
+    if let Some(ref mp) = has_en {
+        let dst = home.join(".dotengram/models/engram-1.engram.model");
+        fs::copy(mp, &dst).unwrap();
+        let wi_src = mp.with_file_name("engram-1.wi.bin");
+        if wi_src.is_file() {
+            fs::copy(&wi_src, home.join(".dotengram/models/engram-1.wi.bin")).unwrap();
+        }
+    }
+
+    let run_hook = |agent: &str, prompt: &str| {
+        let payload = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": repo.to_str().unwrap(),
+            "prompt": prompt
+        });
+        let mut cmd = Command::new(bin_path());
+        cmd.args(["hook", "--agent", agent])
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("DOTENGRAM_HANDOFF", "0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if has_en.is_none() {
+            cmd.env("DOTENGRAM_NO_MODEL", "1");
+        }
+        let mut ch = cmd.spawn().unwrap();
+        ch.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&ch.wait_with_output().unwrap().stdout).unwrap()
+    };
+
+    // 1. OpenCode 1.x `opencode run` outer-quoted save must unwrap cleanly and show undo hint
+    let o1 = run_hook(
+        "opencode",
+        "\"Remember that in this repo we always deploy with flyctl instead of heroku.\"",
+    );
+    let sm1 = o1["systemMessage"].as_str().unwrap_or("");
+    assert!(
+        sm1.contains("saved 1 memory") && sm1.contains("dotengram undo"),
+        "outer-quoted save must succeed and show undo hint: {o1}"
+    );
+
+    // 2. Quoted question in Codex must recall flyctl cleanly
+    let o2 = run_hook("codex", "\"Which CLI tool should I use to deploy this repo?\"");
+    let ctx2 = o2["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+    assert!(ctx2.contains("flyctl") && !ctx2.contains("\"Remember"), "recall failed: {o2}");
+
+    // 3. Replacement in Codex must supersede flyctl -> railway
+    let o3 = run_hook(
+        "codex",
+        "From now on, always deploy with railway instead of flyctl in this repo.",
+    );
+    let sm3 = o3["systemMessage"].as_str().unwrap_or("");
+    assert!(
+        sm3.contains("updated 1 memory") && sm3.contains("dotengram undo"),
+        "replacement must supersede flyctl: {o3}"
+    );
+
+    // 4. Recall in OpenCode must return ONLY railway (old flyctl retired)
+    let o4 = run_hook("opencode", "Which CLI tool should I use to deploy this repo?");
+    let ctx4 = o4["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+    assert!(ctx4.contains("railway"), "expected railway in recall: {o4}");
+    assert!(!ctx4.contains("heroku"), "old flyctl/heroku rule must be retired: {o4}");
+
+    // 5. Attributed quote MUST remain ignored (not unwrapped or saved)
+    let o5 = run_hook(
+        "opencode",
+        "The old doc said: \"Always deploy with terraform instead of ansible.\"",
+    );
+    assert!(
+        !o5["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"),
+        "attributed quote must never auto-save: {o5}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_doctor_break_things_exact_fixes() {
+    let dir = temp_dir("doctor_break_fixes");
+    let home = dir.join("home");
+    let repo = dir.join("repo");
+    fs::create_dir_all(home.join(".dotengram")).unwrap();
+    fs::create_dir_all(repo.join(".git")).unwrap();
+
+    // Seed a project rule into private ~/.dotengram/projects/<sha>/
+    let o_rem = Command::new(bin_path())
+        .args(["remember", "--key", "r1", "--text", "Always run cargo test before merge."])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    assert!(o_rem.status.success());
+
+    let o_doc0 = Command::new(bin_path())
+        .args(["doctor", "--json"])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    let j0: serde_json::Value = serde_json::from_slice(&o_doc0.stdout).unwrap();
+    let cart_p = PathBuf::from(j0["cartridge"].as_str().unwrap());
+    let jsonl_p = cart_p.with_file_name("blocks.jsonl");
+    let pdir = cart_p.parent().unwrap().to_path_buf();
+    let backup = fs::read(&cart_p).unwrap();
+
+    // 4a. Corrupt private project cartridge -> doctor must print exact real paths (NOT .dotengram/blocks.jsonl)
+    fs::write(&cart_p, b"CORRUPTED_GARBAGE_BYTES_0000").unwrap();
+    let o_4a = Command::new(bin_path())
+        .args(["doctor"])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    let s_4a = String::from_utf8_lossy(&o_4a.stdout);
+    assert_eq!(o_4a.status.code(), Some(2));
+    assert!(
+        s_4a.contains(&jsonl_p.display().to_string()) && s_4a.contains(&cart_p.display().to_string()),
+        "corrupt cartridge fix must point to real private paths, got:\n{s_4a}"
+    );
+    assert!(!s_4a.contains("dotengram compile .dotengram/blocks.jsonl"));
+    fs::write(&cart_p, &backup).unwrap();
+
+    // 4b. Missing model when cartridge was compiled with EGB1 -> doctor must warn and suggest `dotengram model pull engram-1`
+    if let Some(en_mp) = std::env::var("DOTENGRAM_TEST_MODEL_EN")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        fs::create_dir_all(home.join(".dotengram/models")).unwrap();
+        fs::copy(&en_mp, home.join(".dotengram/models/engram-1.engram.model")).unwrap();
+        let o_cmp = Command::new(bin_path())
+            .args([
+                "compile",
+                jsonl_p.to_str().unwrap(),
+                cart_p.to_str().unwrap(),
+                "--model",
+                en_mp.to_str().unwrap(),
+            ])
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .output()
+            .unwrap();
+        assert!(o_cmp.status.success());
+
+        // Remove models dir and verify doctor flags MISSING model + pull command
+        fs::remove_dir_all(home.join(".dotengram/models")).unwrap();
+        let o_4b = Command::new(bin_path())
+            .args(["doctor"])
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .output()
+            .unwrap();
+        let s_4b = String::from_utf8_lossy(&o_4b.stdout);
+        assert_eq!(o_4b.status.code(), Some(2), "missing model must return exit 2: {s_4b}");
+        assert!(
+            s_4b.contains("dotengram model pull engram-1") && s_4b.contains("MISSING"),
+            "doctor must flag missing model and suggest pull command:\n{s_4b}"
+        );
+    }
+
+    // 4c. Deny write access on Unix -> doctor must warn and suggest `chmod u+w`
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&cart_p, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&jsonl_p, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&pdir, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let o_4c = Command::new(bin_path())
+            .args(["doctor"])
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("DOTENGRAM_NO_MODEL", "1")
+            .output()
+            .unwrap();
+        let s_4c = String::from_utf8_lossy(&o_4c.stdout);
+
+        // Restore permissions before asserting so cleanup always succeeds
+        fs::set_permissions(&pdir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&cart_p, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&jsonl_p, fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert_eq!(o_4c.status.code(), Some(2), "read-only project dir must return exit 2: {s_4c}");
+        assert!(
+            s_4c.contains("READ-ONLY") && s_4c.contains("chmod u+w"),
+            "doctor must report READ-ONLY and chmod u+w fix:\n{s_4c}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
