@@ -87,7 +87,7 @@ Installs the DotEngram ('engram') CLI from https://github.com/${REPO}.
 Options:
   --prefix <dir>      Install directory prefix (default: \$HOME/.local)
   --version <tag>     Release tag to download (default: latest)
-  --from-source       Compile directly from local src/engram.c via \${CC:-cc}
+  --from-source       Compile directly from local Cargo.toml via \${CARGO:-cargo}
   --english           Download English local model (20 MB, default)
   --multilingual      Download 14-language local model (68 MB)
   --no-model          Skip downloading the local AI model
@@ -686,7 +686,8 @@ fi
 BIN_URL="${BASE_URL}/${ASSET_NAME}"
 SHA_URL="${BASE_URL}/${ASSET_NAME}.sha256"
 
-SRC_C="${SCRIPT_DIR}/src/engram.c"
+SRC_MANIFEST="${SCRIPT_DIR}/Cargo.toml"
+CARGO_BIN="${CARGO:-cargo}"
 
 if [ "${DRY_RUN}" -eq 1 ]; then
   echo "DotEngram install.sh --dry-run (writes 0 files)"
@@ -698,8 +699,8 @@ if [ "${DRY_RUN}" -eq 1 ]; then
   echo "  sha256_url:   ${SHA_URL}"
   echo "  local_model:  ${MODEL_CHOICE} (saved to \$HOME/.engram/models; skip with --no-model)"
   echo "  hook_wiring:  ${CONNECT_MODE} (interactive prompt unless --connect or --no-hooks)"
-  if [ "${FROM_SOURCE}" -eq 1 ] || [ -f "${SRC_C}" ]; then
-    echo "  source_path:  ${SRC_C}"
+  if [ "${FROM_SOURCE}" -eq 1 ] || [ -f "${SRC_MANIFEST}" ]; then
+    echo "  source_path:  ${SRC_MANIFEST}"
   fi
   echo "  mode:         $([ "${FROM_SOURCE}" -eq 1 ] && echo "from-source" || echo "release-binary-with-source-fallback")"
   exit 0
@@ -723,33 +724,30 @@ if [ "${FROM_SOURCE}" -eq 0 ] && [ "${OS_NAME}" != "unsupported" ] && [ "${ARCH_
     else
       echo "install.sh: SHA-256 mismatch or checksum tool missing; rejecting downloaded binary" >&2
       rm -f "${TMP_BIN}" "${TMP_SHA}"
-      if [ ! -f "${SRC_C}" ]; then
+      if [ ! -f "${SRC_MANIFEST}" ]; then
         exit 1
       fi
     fi
   else
     rm -f "${TMP_BIN}" "${TMP_SHA}"
-    if [ -f "${SRC_C}" ]; then
-      echo "Prebuilt release not reachable; compiling cleanly from local source..."
+    if [ -f "${SRC_MANIFEST}" ]; then
+      echo "Prebuilt release not reachable; compiling cleanly from local Rust source..."
     else
-      echo "install.sh: failed to download ${BIN_URL} and no local src/engram.c found" >&2
+      echo "install.sh: failed to download ${BIN_URL} and no local Cargo.toml found" >&2
       exit 1
     fi
   fi
 fi
 
 if [ -z "${INSTALLED_VIA}" ]; then
-  if [ ! -f "${SRC_C}" ]; then
-    echo "install.sh: cannot find ${SRC_C} for --from-source build" >&2
+  if [ ! -f "${SRC_MANIFEST}" ]; then
+    echo "install.sh: cannot find ${SRC_MANIFEST} for --from-source build" >&2
     exit 1
   fi
-  echo "Building engram from source with ${CC_BIN}..."
-  if "${CC_BIN}" -std=c11 -O3 -march=native -fopenmp -Wall -Wextra -Werror "${SRC_C}" -lm -pthread -o "${TMP_BIN}" 2>/dev/null; then
-    echo "Built optimized native binary"
-  else
-    "${CC_BIN}" -std=c11 -O3 -DNO_AVX2 -Wpedantic -Wall -Wextra -Werror "${SRC_C}" -lm -pthread -o "${TMP_BIN}"
-    echo "Built portable binary"
-  fi
+  echo "Building engram from source with ${CARGO_BIN}..."
+  "${CARGO_BIN}" build --release --manifest-path "${SRC_MANIFEST}"
+  cp "${SCRIPT_DIR}/target/release/engram" "${TMP_BIN}"
+  echo "Built optimized Rust release binary"
   INSTALLED_VIA="source"
 fi
 

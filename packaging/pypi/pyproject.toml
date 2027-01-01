@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 authors = [{ name = "DotEngram", email = "dev@dotengram.com" }]
 requires-python = ">=3.9"
-keywords = ["engram", "dotengram", "llm-memory", "ai-agents", "mcp", "rag", "c11"]
+keywords = ["engram", "dotengram", "llm-memory", "ai-agents", "mcp", "rag", "rust"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Intended Audience :: Developers",

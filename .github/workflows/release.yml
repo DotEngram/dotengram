@@ -1,4 +1,4 @@
-name: Engram Release (3-OS Binaries & Checksums)
+name: Engram Release (3-OS Rust Binaries & Checksums)
 
 on:
   push:
@@ -8,6 +8,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   build:
@@ -20,29 +23,27 @@ jobs:
           - os: ubuntu-latest
             asset: engram-linux-x86_64
             archive_ext: tar.gz
-            lib_name: libengram.so
             bin_name: engram
           - os: macos-latest
             asset: engram-darwin-arm64
             archive_ext: tar.gz
-            lib_name: libengram.dylib
             bin_name: engram
           - os: windows-latest
             asset: engram-windows-x86_64
             archive_ext: zip
-            lib_name: engram.dll
             bin_name: engram.exe
 
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Build & Self-Test (Linux x86_64 Portable)
+      - name: Build & Self-Test (Linux x86_64)
         if: matrix.os == 'ubuntu-latest'
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
-          cc -std=c11 -O3 -DNO_AVX2 -Wpedantic -pedantic-errors -Wall -Wextra -Werror -Wvla src/engram.c -lm -pthread -o engram
-          cc -std=c11 -O3 -DNO_AVX2 -shared -fPIC -Wpedantic -pedantic-errors -Wall -Wextra -Werror -Wvla -Iinclude src/engram_lib.c -lm -pthread -o libengram.so
-          strip engram libengram.so
+          cargo build --release
+          cp target/release/engram ./engram
           ./engram --version
           ./engram security-selftest
           ./engram ed25519-selftest
@@ -50,17 +51,15 @@ jobs:
           mkdir -p dist stage
           cp engram "dist/${{ matrix.asset }}"
           (cd dist && sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256")
-          cp engram libengram.so models_manifest.json README.md LICENSE SECURITY.md stage/
-          mkdir -p stage/include && cp include/engram.h stage/include/
+          cp engram models_manifest.json README.md LICENSE SECURITY.md stage/
           tar -czf "dist/engram-${TAG}-linux-x86_64.tar.gz" -C stage .
 
       - name: Build & Self-Test (macOS ARM64 Apple Silicon)
         if: matrix.os == 'macos-latest'
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
-          clang -std=c11 -O3 -DNO_AVX2 -Wpedantic -Wall -Wextra -Werror -Wvla src/engram.c -lm -pthread -o engram
-          clang -std=c11 -O3 -DNO_AVX2 -dynamiclib -fPIC -Wpedantic -Wall -Wextra -Werror -Wvla -Iinclude src/engram_lib.c -lm -pthread -o libengram.dylib
-          strip -x engram
+          cargo build --release
+          cp target/release/engram ./engram
           ./engram --version
           ./engram security-selftest
           ./engram ed25519-selftest
@@ -68,30 +67,23 @@ jobs:
           mkdir -p dist stage
           cp engram "dist/${{ matrix.asset }}"
           (cd dist && shasum -a 256 "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256")
-          cp engram libengram.dylib models_manifest.json README.md LICENSE SECURITY.md stage/
-          mkdir -p stage/include && cp include/engram.h stage/include/
+          cp engram models_manifest.json README.md LICENSE SECURITY.md stage/
           tar -czf "dist/engram-${TAG}-macos-arm64.tar.gz" -C stage .
 
-      - name: Setup MSVC (Windows)
-        if: matrix.os == 'windows-latest'
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Build & Self-Test (Windows x86_64 MSVC)
+      - name: Build & Self-Test (Windows x86_64)
         if: matrix.os == 'windows-latest'
         shell: cmd
         run: |
-          cl /std:c11 /O2 /W4 /WX /D_CRT_SECURE_NO_WARNINGS src\engram.c /Fe:engram.exe psapi.lib advapi32.lib
-          cl /std:c11 /O2 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /LD /Iinclude src\engram_lib.c /Fe:engram.dll psapi.lib advapi32.lib
+          cargo build --release
+          copy target\release\engram.exe engram.exe
           engram.exe --version
           engram.exe security-selftest
           engram.exe ed25519-selftest
           engram.exe audit-selftest
           mkdir dist
-          mkdir stage\include
+          mkdir stage
           copy engram.exe dist\engram-windows-x86_64.exe
           copy engram.exe stage\
-          copy engram.dll stage\
-          copy include\engram.h stage\include\
           copy models_manifest.json stage\
           copy README.md stage\
           copy LICENSE stage\

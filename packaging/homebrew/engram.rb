@@ -8,11 +8,10 @@ class Engram < Formula
   license "MIT"
   head "https://github.com/DotEngram/engram.git", branch: "main"
 
+  depends_on "rust" => :build
+
   def install
-    system "make", "portable", "CC=#{ENV.cc}"
-    bin.install "engram"
-    lib.install shared_library("libengram")
-    include.install "include/engram.h"
+    system "cargo", "install", *std_cargo_args
   end
 
   test do

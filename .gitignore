@@ -1,0 +1,8 @@
+/target/
+/engram
+/engram.exe
+*.engram
+*.kvc
+*.tmp
+__pycache__/
+.DS_Store

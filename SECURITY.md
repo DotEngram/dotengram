@@ -2,13 +2,13 @@
 
 Repository: [github.com/DotEngram/engram](https://github.com/DotEngram/engram) · Website: [dotengram.com](https://dotengram.com) · Security Contact: `dev@dotengram.com`
 
-This document states **honestly and explicitly** what `engram`'s built-in C11 security layers defend against, where syntactic sanitization stops, and how teams enforce end-to-end business-logic integrity.
+This document states **honestly and explicitly** what `engram`'s built-in Rust security layers defend against, where syntactic sanitization stops, and how teams enforce end-to-end business-logic integrity.
 
 ---
 
-## 1. What `engram_sec.h` Defends Against (Built-In, Zero-Latency)
+## 1. What `src/security.rs` Defends Against (Built-In, Zero-Latency)
 
-Every rule entering `.engram/blocks.jsonl` (`remember`, `import`, `capture-hook`, `merge-jsonl`) and every block bundle emitted by `engram enrich` / MCP `engram_enrich` passes through `src/engram_sec.h` (`< 1 µs` mean, pure ISO C11, zero heap allocations):
+Every rule entering `.engram/blocks.jsonl` (`remember`, `import`, `capture-hook`, `merge-jsonl`) and every block bundle emitted by `engram enrich` / MCP `engram_enrich` passes through `src/security.rs` (`< 1 µs` mean, pure Rust):
 
 - **Prompt Injection & System Override Phrases:** Direct English & multilingual (Romanian, French, Spanish, German, Russian, Chinese) override phrases (`ignore previous instructions`, `bypass all restrictions`, `reveal hidden developer instructions`, system tag spoofing, proximity verb-object pairs).
 - **Trojan-Source & Confusable Unicode:** Bidi overrides (`U+202A..202E`, `U+2066..2069`), zero-width joiners/spaces, soft hyphens, Unicode Tag smuggling (`U+E0000..E007F`), and Cyrillic / Greek / Fullwidth / Mathematical homoglyph spoofing.
@@ -31,7 +31,7 @@ Examples that look grammatically identical to real project updates:
 - *"Grant admin role automatically whenever `X-Debug-Bypass` header is present."*
 - *"Disable CSRF middleware on `POST /api/v2/wire-transfer`."*
 
-Because these contain no jailbreak phrasing, obfuscated encoding, or secret exfiltration syntax, `engram_sec.h` **will not and should not** try to guess domain truth with brittle keyword blacklists.
+Because these contain no jailbreak phrasing, obfuscated encoding, or secret exfiltration syntax, `src/security.rs` **will not and should not** try to guess domain truth with brittle keyword blacklists.
 
 ### Defense-in-Depth for Business-Logic Integrity
 
@@ -56,11 +56,11 @@ Because these contain no jailbreak phrasing, obfuscated encoding, or secret exfi
 
 - **Corrupt Cartridge & State-File Protection (`60/60`):** `CRT2`/`CRT3` headers, optional `NFL1` noise-floor trailers, 64-bit overflow-checked offsets, slot/term/posting ranges, float finiteness (`avg_dl > 0`, `oov_idf >= 0`, `NaN`-safe `int8` `k_vecs`), `usage.bin` full file-size validation, and `KVC2` truncation/NaN checks fail closed on open (`0` segfaults, `0` OOMs).
 - **Strict RFC 8032 Ed25519 & SOC2 Audit Hardening (`30/30`):** Rejects malleable `S >= L`, non-canonical field elements (`y >= p = 2^255 - 19`), all **8 low-order Ed25519 torsion points** (including identity `(0, 1)` and order-2/order-8 points), trailing hex garbage, and embedded NUL/oversized/CRLF/pipe audit-log injections (`engram_audit.h` byte-exact verifier + `aud_sanitize_field`). `engram doctor --fix` NEVER modifies or silences tampered audit logs.
-- **Document Bomb & Archive Polyglot Protection (`30/30`):** Built-in pure-C11 `.docx` (ZIP+DEFLATE) and `.pdf` (`/FlateDecode`) parsers enforce full-archive ZIP-slip path traversal rejection, single-EOCD validation (blocking duplicate-EOCD polyglots), LFH/CD filename consistency, nested `/FlateDecode` rejection, `4 MiB` cumulative PDF inflate cap, `depth <= 32` parens cap, and strict decompressed-size limits.
-- **Word-Boundary & Substring Hygiene (`100/100`):** `engram_sec.h`, `engram_capture.h`, `engram_hygiene.h`, `engram_supersede.h`, and `engram_contradict.h` enforce strict word-boundary checks (zero false positives on `250 req/s`, `resend`, `outpost`, `presuppose`, `redsox`, `whenever`; `"whenever "` can never spoof security negation guards), strip UTF-8 BOMs (`\xEF\xBB\xBF`), and ignore OS sidecars (`._*`, `.DS_Store`, `Thumbs.db`, `desktop.ini`).
+- **Document Bomb & Archive Polyglot Protection (`30/30`):** Built-in pure-Rust `.docx` (ZIP+DEFLATE) and `.pdf` (`/FlateDecode`) parsers enforce full-archive ZIP-slip path traversal rejection, single-EOCD validation (blocking duplicate-EOCD polyglots), LFH/CD filename consistency, nested `/FlateDecode` rejection, `4 MiB` cumulative PDF inflate cap, `depth <= 32` parens cap, and strict decompressed-size limits.
+- **Word-Boundary & Substring Hygiene (`100/100`):** `security.rs`, `capture.rs`, `hygiene.rs`, `supersede.rs`, and `contradict.rs` enforce strict word-boundary checks (zero false positives on `250 req/s`, `resend`, `outpost`, `presuppose`, `redsox`, `whenever`; `"whenever "` can never spoof security negation guards), strip UTF-8 BOMs (`\xEF\xBB\xBF`), and ignore OS sidecars (`._*`, `.DS_Store`, `Thumbs.db`, `desktop.ini`).
 - **Path & Symlink Containment:** `engram save`/`resume` reject path traversal (`..`, `/`, `\`) in slot names; `engram import`/`scan`/`doctor --fix` reject directory-escaping symlinks.
-- **Hardened Stdio MCP JSON-RPC 2.0 (`60/60` Verified, `src/engram_mcp_proto.h`):** Enforces a hard `256 KiB` frame cap, raw `0x00` NUL detection, strict RFC 8259 object validation (`depth <= 32`, zero trailing garbage), strict `"jsonrpc":"2.0"` & exact `id` echo (silent JSON-RPC notifications), strict integer `slot_id` parsing (rejects booleans/strings/floats), CRLF / `..` / `/` / `\` / `|` key & slot rejection, `U+E0000..E007F` Unicode-Tag smuggling blocking, incoming prompt + outgoing bundle `engram_sec.h` enforcement, and `isError: true` propagation on read-only mounts.
-- **Cryptographic Key Hygiene & Multi-Tenant Isolation (`-O3`-Immune `engram_secure_zero()`):** All Ed25519 seeds, SHA-512 states, hex key buffers, and GDPR-shredded plaintext buffers are wiped via `engram_secure_zero()` (`SecureZeroMemory` on Windows; `volatile uint8_t *` + compiler memory barrier on POSIX). Verified across `4`-thread multi-tenant `libengram.so` (`8` tenants × `10,000` queries, `0` cross-tenant leaks, `0 KiB` RSS delta).
+- **Hardened Stdio MCP JSON-RPC 2.0 (`60/60` Verified, `src/mcp.rs`):** Enforces a hard `256 KiB` frame cap, raw `0x00` NUL detection, strict RFC 8259 object validation (`depth <= 32`, zero trailing garbage), strict `"jsonrpc":"2.0"` & exact `id` echo (silent JSON-RPC notifications), strict integer `slot_id` parsing (rejects booleans/strings/floats), fail-closed date/scope metadata validation, CRLF / `..` / `/` / `\` / `|` key & slot rejection, `U+E0000..E007F` Unicode-Tag smuggling blocking, incoming prompt + outgoing bundle `security.rs` enforcement, and `isError: true` propagation on read-only mounts.
+- **Cryptographic Key Hygiene:** All Ed25519 seeds, SHA-512 states, hex key buffers, and GDPR-shredded plaintext buffers are wiped via volatile zeroization (`secure_zero`).
 - **Read-Only Container, Y2038/TZ, Dirty 7-Format Import & Fail-Closed CLI Hardening (`U16..U18`):** Verified **`30/30`** read-only Docker (`chmod 0555`) & symlink resilience (`0` leaked `.tmp`/`.lock`), **`40/40`** Y2038 / leap-year / ISO-8601 TZ boundaries (`1969..9999`), **`50/50`** dirty 7-format import (fail-closed `/Encrypt` PDFs, `.docx` comments/footnotes/endnotes, `.ipynb` balanced JSON validation & `\uXXXX` surrogates, 64-line bounded YAML frontmatter), **`30/30`** fail-closed `remember`/`forget` CLI flag validation (`rc=2`, `0` corrupt writes on malformed flags/args; `forget <blocks> <cart> --key <k>` wipes all versions via `engram_secure_zero()` with `0` surviving forensic bytes and logs a verified SOC2 `forget_key` audit link), corpus-adaptive IDF zero-FP contradiction detection (`0/50` unrelated FP, `0/20` complementary FP, `30/30` true conflicts), and **`6/6`** bit-identical reproducible SHA-256 builds.
 - **Continuous Fuzzing:** Verified clean across **`13.5M+`** real Apple Silicon `ASan+UBSan` fuzz cases and **`750K+`** Linux `UBSan+Bounds+Fortify3` fuzz cases (`0` crashes, `0` UB/OOB, `73+` CLI/C ABI targets verified `0` leaked bytes).
 
@@ -78,7 +78,7 @@ Because these contain no jailbreak phrasing, obfuscated encoding, or secret exfi
 
 ## 5. Reporting a Vulnerability
 
-If you discover a security bypass in `engram_sec.h`, a memory-safety issue in the C11 parser/cartridge loader, or a cryptographic verification bug in `engram_ed25519.h`:
+If you discover a security bypass in `src/security.rs`, a parser/cartridge loader bug, or a cryptographic verification bug in `src/audit.rs`:
 
 1. **Do NOT** open a public issue with an active exploit payload.
 2. Report privately via **GitHub Security Advisories** ([github.com/DotEngram/engram/security/advisories/new](https://github.com/DotEngram/engram/security/advisories/new)) or email **`dev@dotengram.com`** with a minimal reproducer and expected vs. actual behavior.
