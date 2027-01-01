@@ -13,6 +13,7 @@ use crate::cartridge::{
     Cartridge, JsonlBlock, MAX_BLOCK_BYTES,
 };
 use crate::contradict::{find_potential_conflicts, CONFLICT_BADGE_UTF8};
+use crate::docbin::{extract_docx_paragraphs, extract_ipynb_lines, extract_pdf_lines};
 use crate::egb::BertModel;
 use crate::hash::{sha256_file_hex, sha256_hex, to_hex_lower};
 use crate::hygiene::{
@@ -639,6 +640,105 @@ pub fn cmd_map(
     if ok { 0 } else { 1 }
 }
 
+fn chunk_text_words(text: &str, chunk_tokens: usize, stride: usize) -> Vec<String> {
+    if chunk_tokens == 0 {
+        return vec![text.to_string()];
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() <= chunk_tokens {
+        return vec![text.to_string()];
+    }
+    let step = if stride > 0 && stride < chunk_tokens {
+        stride
+    } else {
+        chunk_tokens
+    };
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    while start < words.len() {
+        let end = (start + chunk_tokens).min(words.len());
+        chunks.push(words[start..end].join(" "));
+        if end == words.len() {
+            break;
+        }
+        start += step;
+    }
+    chunks
+}
+
+fn lines_to_blocks(
+    lines: &[String],
+    rel_src: &str,
+    vf_ep: i64,
+    vu_ep: i64,
+    scope_opt: Option<&str>,
+    chunk_tokens: usize,
+    stride: usize,
+) -> (Vec<JsonlBlock>, usize) {
+    let mut out = Vec::new();
+    let mut rejected = 0usize;
+    let base_slug = slugify(rel_src);
+    let norm_def_sc = scope_opt
+        .map(|s| normalize_scope_tags(s).0)
+        .unwrap_or_default();
+    let mut idx = 0usize;
+    for raw_line in lines {
+        for chunk in chunk_text_words(raw_line, chunk_tokens, stride) {
+            let trimmed = chunk.trim();
+            if trimmed.len() < 8 {
+                continue;
+            }
+            let (sr, clean) = sanitize_text(trimmed);
+            if sr.blocked || clean.is_empty() {
+                rejected += 1;
+                continue;
+            }
+            idx += 1;
+            let cues = detect_prose_cues(&clean);
+            let eff_vf = if cues.valid_from_epoch > 0 {
+                cues.valid_from_epoch
+            } else {
+                vf_ep
+            };
+            let eff_vu = if cues.valid_until_epoch > 0 {
+                cues.valid_until_epoch
+            } else {
+                vu_ep
+            };
+            let eff_sc = if !cues.scope_tags.is_empty() {
+                if norm_def_sc.is_empty() {
+                    cues.scope_tags
+                } else {
+                    normalize_scope_tags(&format!("{},{}", norm_def_sc, cues.scope_tags)).0
+                }
+            } else {
+                norm_def_sc.clone()
+            };
+            let key = format!("imp_{}_{}", base_slug, idx);
+            out.push(JsonlBlock {
+                key: key.chars().take(90).collect(),
+                source_file: rel_src.to_string(),
+                text: clean.chars().take(2040).collect(),
+                scope_tags: eff_sc,
+                valid_from_epoch: eff_vf,
+                valid_until_epoch: eff_vu,
+                created_epoch: now_epoch(),
+                alive: true,
+                version: 1,
+                ..Default::default()
+            });
+        }
+    }
+    (out, rejected)
+}
+
+fn is_os_sidecar_name(name: &str) -> bool {
+    name.starts_with("._")
+        || name == ".DS_Store"
+        || name.eq_ignore_ascii_case("Thumbs.db")
+        || name.eq_ignore_ascii_case("desktop.ini")
+}
+
 pub fn cmd_import(
     in_path: &Path,
     out_jsonl: &Path,
@@ -672,16 +772,37 @@ pub fn cmd_import(
     let mut existing = load_jsonl_blocks(out_jsonl);
     let mut added = 0usize;
     let mut rejected = 0usize;
+    let mut rejected_corrupt_or_bomb = 0usize;
+    let mut files_imported = 0usize;
     let mut superseded_count = 0usize;
 
     let mut files = Vec::new();
+    let root_canon = fs::canonicalize(in_path).ok();
     if in_path.is_file() {
         files.push(in_path.to_path_buf());
     } else if in_path.is_dir() {
         if let Ok(rd) = fs::read_dir(in_path) {
             for e in rd.flatten() {
-                if e.path().is_file() {
-                    files.push(e.path());
+                let p = e.path();
+                let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if is_os_sidecar_name(fname) {
+                    continue;
+                }
+                // Reject directory-escaping symlinks fail-closed
+                if let Ok(meta) = fs::symlink_metadata(&p) {
+                    if meta.file_type().is_symlink() {
+                        let escaped = match (&root_canon, fs::canonicalize(&p)) {
+                            (Some(rc), Ok(pc)) => !pc.starts_with(rc),
+                            _ => true,
+                        };
+                        if escaped {
+                            rejected_corrupt_or_bomb += 1;
+                            continue;
+                        }
+                    }
+                }
+                if p.is_file() {
+                    files.push(p);
                 }
             }
         }
@@ -692,7 +813,70 @@ pub fn cmd_import(
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("import");
-        let (imp, rej) = import_markdown_or_text_file(&fp, rel, vf_ep, vu_ep, scope_opt);
+        let ext = fp
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let (imp, rej) = if ext == "docx" {
+            match fs::read(&fp).ok().map(|b| extract_docx_paragraphs(&b)) {
+                Some(Ok(paras)) => {
+                    files_imported += 1;
+                    lines_to_blocks(&paras, rel, vf_ep, vu_ep, scope_opt, chunk_tokens, stride)
+                }
+                _ => {
+                    rejected_corrupt_or_bomb += 1;
+                    continue;
+                }
+            }
+        } else if ext == "pdf" {
+            match fs::read(&fp).ok().map(|b| extract_pdf_lines(&b)) {
+                Some(Ok(lines)) => {
+                    files_imported += 1;
+                    lines_to_blocks(&lines, rel, vf_ep, vu_ep, scope_opt, chunk_tokens, stride)
+                }
+                _ => {
+                    rejected_corrupt_or_bomb += 1;
+                    continue;
+                }
+            }
+        } else if ext == "ipynb" {
+            match fs::read(&fp).ok().map(|b| extract_ipynb_lines(&b)) {
+                Some(Ok(lines)) => {
+                    files_imported += 1;
+                    lines_to_blocks(&lines, rel, vf_ep, vu_ep, scope_opt, chunk_tokens, stride)
+                }
+                _ => {
+                    rejected_corrupt_or_bomb += 1;
+                    continue;
+                }
+            }
+        } else if chunk_tokens > 0 {
+            match fs::read_to_string(&fp) {
+                Ok(raw) => {
+                    files_imported += 1;
+                    let clean_raw = raw.trim_start_matches('\u{feff}').to_string();
+                    lines_to_blocks(
+                        &[clean_raw],
+                        rel,
+                        vf_ep,
+                        vu_ep,
+                        scope_opt,
+                        chunk_tokens,
+                        stride,
+                    )
+                }
+                Err(_) => {
+                    rejected_corrupt_or_bomb += 1;
+                    continue;
+                }
+            }
+        } else {
+            files_imported += 1;
+            import_markdown_or_text_file(&fp, rel, vf_ep, vu_ep, scope_opt)
+        };
+
         rejected += rej;
         for b in imp {
             if is_amendment_text(&b.text) {
@@ -718,10 +902,11 @@ pub fn cmd_import(
             "cmd": "import",
             "in": in_path.display().to_string(),
             "out": out_jsonl.display().to_string(),
+            "files_imported": files_imported,
             "imported": added,
             "superseded_count": superseded_count,
             "rejected_sec": rejected,
-            "rejected_corrupt_or_bomb": 0,
+            "rejected_corrupt_or_bomb": rejected_corrupt_or_bomb,
             "chunk_tokens": chunk_tokens,
             "stride": stride,
             "total_blocks": existing.len(),

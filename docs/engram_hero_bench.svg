@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-label="DotEngram v2.4.0-c11 ABI v8 Verified Benchmark Summary">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-label="DotEngram v1.0.0 Pure Rust Verified Benchmark Summary">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0B0F17"/>
@@ -33,15 +33,15 @@
   <!-- Header -->
   <rect x="28" y="22" width="1144" height="76" rx="12" fill="#161E2E" stroke="#263248" stroke-width="1.2"/>
   <rect x="44" y="38" width="10" height="44" rx="5" fill="url(#greenBar)"/>
-  <text x="68" y="56" class="sans" font-size="24" font-weight="800" fill="#F9FAFB">DotEngram <tspan fill="#34D399" font-size="18" font-weight="700">v2.4.0-c11</tspan><tspan fill="#94A3B8" font-size="18" font-weight="500">  —  ABI v8 Pure-C11 Hybrid Engine (EGB1 + 14-Lang EGB2)</tspan></text>
+  <text x="68" y="56" class="sans" font-size="24" font-weight="800" fill="#F9FAFB">DotEngram <tspan fill="#34D399" font-size="18" font-weight="700">v1.0.0</tspan><tspan fill="#94A3B8" font-size="18" font-weight="500">  —  Pure-Rust Single-Binary Hybrid Engine (EGB1 + 14-Lang EGB2)</tspan></text>
   <text x="68" y="82" class="mono" font-size="12.5" fill="#94A3B8">engram setup (&lt;2ms) · 0%-FP Contradict · 30/30 Fail-Closed CLI · 60/60 MCP+--model · 4T Multi-Tenant · 40/40 Y2038 · 50/50 Import</text>
 
   <!-- ====================================================================== -->
-  <!-- PANEL 1 (TOP-LEFT): 14.13 MiB ENGRAM-LEAF-23M PURE-C11 BENCHMARKS      -->
+  <!-- PANEL 1 (TOP-LEFT): PURE-RUST LOCAL MODEL BENCHMARKS                 -->
   <!-- ====================================================================== -->
   <rect x="28" y="114" width="562" height="262" rx="12" fill="#131B2B" stroke="#263248" stroke-width="1.2"/>
-  <text x="48" y="142" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">1. Pure-C11 4-Model SHA-256 Catalog (EGB1 + 8-Lang EGB2, 0% GPU)</text>
-  <text x="48" y="161" class="sans" font-size="12" fill="#94A3B8">14.13 MiB Edge (6.18 ms) · 19.71 MiB Compliance (100% Neg-60) · 67.77 MiB EGB2 8-Lang (4.69 ms)</text>
+  <text x="48" y="142" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">1. Pure-Rust Local Model Catalog (EGB1 + 14-Lang EGB2, 0% GPU)</text>
+  <text x="48" y="161" class="sans" font-size="12" fill="#94A3B8">19.7 MiB engram-1 (4.1 ms, 0.9196 AUROC) · 67.8 MiB 14-Lang EGB2 (4.1 ms) · 1,036 B WI2F</text>
 
   <!-- Row 1: 9-Domain Native + 8-Lang EGB2 -->
   <rect x="44" y="176" width="530" height="44" rx="8" fill="#0F2622" stroke="#10B981" stroke-width="1.2"/>
@@ -106,8 +106,8 @@
   <!-- PANEL 3 (BOTTOM-LEFT): CROSS-OS HARDWARE SPEED & 100K/250K SCALE       -->
   <!-- ====================================================================== -->
   <rect x="28" y="392" width="562" height="248" rx="12" fill="#131B2B" stroke="#263248" stroke-width="1.2"/>
-  <text x="48" y="420" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">3. Cross-OS C11 Speed: Apple M1 NEON, x86_64 AVX2 &amp; Pi 4 (0% GPU)</text>
-  <text x="48" y="439" class="sans" font-size="12" fill="#94A3B8">Pure-C11 mmap + embeddable libengram.so C ABI + drop-in Python ctypes &amp; Node v22 MCP</text>
+  <text x="48" y="420" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">3. Cross-OS Rust Speed: Apple Silicon, x86_64 AVX2 &amp; Pi 4 ARM64</text>
+  <text x="48" y="439" class="sans" font-size="12" fill="#94A3B8">Pure-Rust single binary (1.6 MiB) · runtime AVX2+FMA+F16C dispatch · zero runtime deps</text>
 
   <!-- M1 TTFT & NEON IVF -->
   <rect x="46" y="452" width="526" height="72" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
@@ -127,10 +127,10 @@
   <text x="58" y="613" class="mono" font-size="10.5" fill="#94A3B8">M1 NEON: 44 µs</text>
 
   <rect x="225" y="534" width="168" height="90" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
-  <text x="237" y="554" class="mono" font-size="11" fill="#38BDF8">C ABI &amp; PYTHON SDK</text>
-  <text x="237" y="581" class="mono" font-size="22" font-weight="800" fill="#34D399">1.97 µs</text>
-  <text x="237" y="599" class="mono" font-size="10.5" fill="#94A3B8">50K C ABI: 3.05 µs</text>
-  <text x="237" y="613" class="mono" font-size="10.5" fill="#94A3B8">250K scale: 7.39 µs</text>
+  <text x="237" y="554" class="mono" font-size="11" fill="#38BDF8">COLD CLI &amp; EMBED</text>
+  <text x="237" y="581" class="mono" font-size="22" font-weight="800" fill="#34D399">1.48 ms</text>
+  <text x="237" y="599" class="mono" font-size="10.5" fill="#94A3B8">EGB1 embed: 4.14 ms</text>
+  <text x="237" y="613" class="mono" font-size="10.5" fill="#94A3B8">10K compile: 40.8 ms</text>
 
   <rect x="404" y="534" width="168" height="90" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1"/>
   <text x="416" y="554" class="mono" font-size="11" fill="#38BDF8">RASPBERRY PI 4</text>
@@ -143,7 +143,7 @@
   <!-- ====================================================================== -->
   <rect x="610" y="392" width="562" height="248" rx="12" fill="#131B2B" stroke="#263248" stroke-width="1.2"/>
   <text x="630" y="420" class="sans" font-size="15.5" font-weight="700" fill="#F8FAFC">4. Self-Healing Hygiene, Zero-Trust Security &amp; Crash Proof</text>
-  <text x="630" y="439" class="sans" font-size="12" fill="#94A3B8">0 warnings across ISO-C11 -pedantic-errors, -fanalyzer, Win32/MSVC &amp; ASan/UBSan</text>
+  <text x="630" y="439" class="sans" font-size="12" fill="#94A3B8">0 clippy warnings · memory-safe Rust · Linux + macOS + Windows + ARM64 CI green</text>
 
   <!-- 2x3 Proof Badges -->
   <rect x="628" y="452" width="256" height="52" rx="8" fill="#0F2622" stroke="#10B981" stroke-width="1"/>
@@ -171,6 +171,6 @@
   <text x="910" y="611" class="mono" font-size="10.5" fill="#94A3B8">30/30 RO Docker · 6/6 repro SHA-256</text>
 
   <!-- Footer -->
-  <text x="28" y="674" class="mono" font-size="12" fill="#94A3B8">github.com/DotEngram/engram  ·  dotengram.com  ·  <tspan fill="#34D399" font-weight="700">sh benchmarks/reproduce.sh</tspan>  ·  <tspan fill="#F8FAFC" font-weight="700">C11 · Python · Node · MCP</tspan></text>
+  <text x="28" y="674" class="mono" font-size="12" fill="#94A3B8">github.com/DotEngram/engram  ·  dotengram.com  ·  <tspan fill="#34D399" font-weight="700">sh benchmarks/reproduce.sh</tspan>  ·  <tspan fill="#F8FAFC" font-weight="700">Rust · Python · Node · MCP</tspan></text>
   <text x="1172" y="674" text-anchor="end" class="mono" font-size="12" fill="#64748B">MIT Open Core · huggingface.co/DotEngram</text>
 </svg>

@@ -69,7 +69,7 @@ impl Default for EgbSearchRes {
             qvec: [0.0; WI_DIM],
             cos_bg_mean: 0.0,
             cos_bg_std: 0.0,
-            mode_name: "fastpath_c11",
+            mode_name: "fastpath",
             stop_reason: "ok",
         }
     }
@@ -960,7 +960,7 @@ pub fn cart_egb_hybrid_search_ex(
 
     if cart_query_has_unknown_explicit_id(cart, san_prompt, dh, bh, qf) {
         out.abstained = true;
-        out.mode_name = "abstained_unknown_id_c11";
+        out.mode_name = "abstained_unknown_id";
         out.stop_reason = "abstained_unknown_explicit_id";
         return Ok((out, 0));
     }
@@ -1027,7 +1027,7 @@ pub fn cart_egb_hybrid_search_ex(
     };
 
     if can_bypass {
-        out.mode_name = "egb1_fastpath_bypass_c11";
+        out.mode_name = "egb1_fastpath_bypass";
         let mut kept = 0usize;
         for i in 0..n_lex_dedup {
             if i > 0 && lex_ehcnt0 >= 1 {
@@ -1059,7 +1059,7 @@ pub fn cart_egb_hybrid_search_ex(
     let bm = bm_loaded.or(owned_bm.as_ref());
 
     let Some(bm) = bm else {
-        out.mode_name = "fastpath_c11";
+        out.mode_name = "fastpath";
         if is_long_haystack {
             let lex_ok = n_lex_dedup > 0
                 && lex_sc[0] >= nfloor
@@ -1095,9 +1095,9 @@ pub fn cart_egb_hybrid_search_ex(
 
     let is_egb2 = bm.is_egb2();
     out.mode_name = if is_egb2 {
-        "egb2_bert_hybrid_c11"
+        "egb2_hybrid"
     } else {
-        "egb1_bert_hybrid_c11"
+        "egb1_hybrid"
     };
     let enc_owned;
     let enc_in = if is_egb2 {
@@ -1363,7 +1363,7 @@ pub fn cart_search_long_prompt(
     if stripped_empty || foc.is_empty() {
         let out = EgbSearchRes {
             abstained: true,
-            mode_name: "abstained_wrapper_only_c11",
+            mode_name: "abstained_wrapper_only",
             stop_reason: "abstained_wrapper_only",
             ..Default::default()
         };
@@ -1420,7 +1420,7 @@ pub fn cart_search_long_prompt(
     if plan.wins.is_empty() {
         let out = EgbSearchRes {
             abstained: true,
-            mode_name: "abstained_empty_focus_c11",
+            mode_name: "abstained_empty_focus",
             stop_reason: "abstained_below_noise_floor",
             ..Default::default()
         };
@@ -1513,7 +1513,7 @@ pub fn cart_search_long_prompt(
                     fw.kind == WIN_KIND_QUESTION,
                 ) {
                     if cand.n > 0 {
-                        cand.mode_name = "egb1_fastpath_bypass_c11";
+                        cand.mode_name = "egb1_fastpath_bypass";
                         return Ok((cand, fw.text.clone()));
                     }
                 }
@@ -1526,9 +1526,9 @@ pub fn cart_search_long_prompt(
         let out = EgbSearchRes {
             abstained: true,
             mode_name: if want_neural {
-                "egb1_bert_hybrid_c11"
+                "egb1_hybrid"
             } else {
-                "fastpath_c11"
+                "fastpath"
             },
             stop_reason: "abstained_boilerplate_only",
             ..Default::default()
@@ -1619,9 +1619,9 @@ pub fn cart_search_long_prompt(
         let out = EgbSearchRes {
             abstained: true,
             mode_name: match bm {
-                Some(m) if m.is_egb2() => "egb2_bert_hybrid_c11",
-                Some(_) => "egb1_bert_hybrid_c11",
-                None => "fastpath_c11",
+                Some(m) if m.is_egb2() => "egb2_hybrid",
+                Some(_) => "egb1_hybrid",
+                None => "fastpath",
             },
             stop_reason: if bm.is_some() {
                 "abstained_neural_below_ev_floor"

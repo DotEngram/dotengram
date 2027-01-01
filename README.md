@@ -23,8 +23,8 @@ engram setup
 ## Privacy & Transparency (No Black Boxes)
 
 - **100% local, zero telemetry:** No cloud account, no analytics, no background daemon, no prompt logging, and zero network calls during recall.
-- **Always visible by default:** Whenever DotEngram recalls, saves, updates, or forgets a memory, it displays a subtle 1-line status footer (`● DotEngram · recalled 1 memory (2.97 ms, 24 tok)` / `updated 1 memory (key v1 → v2)` / `forgot 1 memory (key)`). Control verbosity anytime with `ENGRAM_DISPLAY=none|compact|expanded` (default: `compact`).
-- **Safe on untrusted files:** Every recalled block passes local prompt-injection filtering, and you can X-ray any teammate's `.engram` file with `engram inspect team.engram` (zero disk writes) before using it.
+- **Always visible by default:** Whenever DotEngram recalls, saves, updates, or forgets a memory, it displays a subtle 1-line status footer (`● DotEngram · recalled 1 memory (4.1 ms, 24 tok)` / `updated 1 memory (key v1 → v2)` / `forgot 1 memory (key)`). Control verbosity anytime with `ENGRAM_DISPLAY=none|compact|expanded` (default: `compact`), and switch to nudge-only mode (no automatic writes) anytime with `ENGRAM_AUTO_SAVE=0`.
+- **Safe on untrusted files:** Every recalled block passes local prompt-injection filtering, risky policies never auto-save (`0/15` on adversarial red-team), you can X-ray any teammate's `.engram` file with `engram inspect team.engram` (zero disk writes), and `--scope env:prod` gives deterministic `0.0%` cross-environment isolation.
 
 ---
 
@@ -60,7 +60,7 @@ Tested on a real-world **25,279-rule** multinational monorepo (`132` unseen quer
 | **Raw `CLAUDE.md` (Full)** | Overflows `1M` context | `0 / 19` | All expired rules exposed | `1,227,092` |
 | **Raw `CLAUDE.md` (Top 500 lines)** | `1.8%` (`2 / 113`) | `0 / 19` | `72` invalid rows in top 500 | `22,967` |
 | **Keyword `grep` on `CLAUDE.md`** | `53.1%` (`60 / 113`) | `3 / 19` | `36` leaked responses | `82` *(up to `192K` uncut)* |
-| **DotEngram + `engram-1`** | **`90.3%` (`102 / 113`)** | **`14 / 19`** | **`0`** | **`24` (`51,500×` smaller)** |
+| **DotEngram + `engram-1`** | **`81.4%` (`92 / 113`)** | **`13 / 19`** | **`0`** | **`24` (`51,500×` smaller)** |
 
 ---
 

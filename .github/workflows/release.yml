@@ -1,4 +1,4 @@
-name: Engram Release (3-OS Rust Binaries & Checksums)
+name: Engram Release (5-Target Rust Binaries & Checksums)
 
 on:
   push:
@@ -22,28 +22,48 @@ jobs:
         include:
           - os: ubuntu-latest
             asset: engram-linux-x86_64
+            archive_name: linux-x86_64
             archive_ext: tar.gz
+            target: x86_64-unknown-linux-gnu
+            bin_name: engram
+          - os: ubuntu-24.04-arm
+            asset: engram-linux-arm64
+            archive_name: linux-arm64
+            archive_ext: tar.gz
+            target: aarch64-unknown-linux-gnu
             bin_name: engram
           - os: macos-latest
             asset: engram-darwin-arm64
+            archive_name: macos-arm64
             archive_ext: tar.gz
+            target: aarch64-apple-darwin
+            bin_name: engram
+          - os: macos-latest
+            asset: engram-darwin-x86_64
+            archive_name: macos-x86_64
+            archive_ext: tar.gz
+            target: x86_64-apple-darwin
             bin_name: engram
           - os: windows-latest
             asset: engram-windows-x86_64
+            archive_name: windows-x86_64
             archive_ext: zip
+            target: x86_64-pc-windows-msvc
             bin_name: engram.exe
 
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build & Self-Test (Linux x86_64)
-        if: matrix.os == 'ubuntu-latest'
+      - name: Build & Self-Test (Linux x86_64 / ARM64)
+        if: startsWith(matrix.os, 'ubuntu-')
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
-          cargo build --release
-          cp target/release/engram ./engram
+          cargo build --release --target "${{ matrix.target }}"
+          cp "target/${{ matrix.target }}/release/engram" ./engram
           ./engram --version
           ./engram security-selftest
           ./engram ed25519-selftest
@@ -52,30 +72,32 @@ jobs:
           cp engram "dist/${{ matrix.asset }}"
           (cd dist && sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256")
           cp engram models_manifest.json README.md LICENSE SECURITY.md stage/
-          tar -czf "dist/engram-${TAG}-linux-x86_64.tar.gz" -C stage .
+          tar -czf "dist/engram-${TAG}-${{ matrix.archive_name }}.tar.gz" -C stage .
 
-      - name: Build & Self-Test (macOS ARM64 Apple Silicon)
+      - name: Build & Self-Test (macOS ARM64 / x86_64)
         if: matrix.os == 'macos-latest'
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
-          cargo build --release
-          cp target/release/engram ./engram
-          ./engram --version
-          ./engram security-selftest
-          ./engram ed25519-selftest
-          ./engram audit-selftest
+          cargo build --release --target "${{ matrix.target }}"
+          cp "target/${{ matrix.target }}/release/engram" ./engram
+          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
+            ./engram --version
+            ./engram security-selftest
+            ./engram ed25519-selftest
+            ./engram audit-selftest
+          fi
           mkdir -p dist stage
           cp engram "dist/${{ matrix.asset }}"
           (cd dist && shasum -a 256 "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256")
           cp engram models_manifest.json README.md LICENSE SECURITY.md stage/
-          tar -czf "dist/engram-${TAG}-macos-arm64.tar.gz" -C stage .
+          tar -czf "dist/engram-${TAG}-${{ matrix.archive_name }}.tar.gz" -C stage .
 
       - name: Build & Self-Test (Windows x86_64)
         if: matrix.os == 'windows-latest'
         shell: cmd
         run: |
-          cargo build --release
-          copy target\release\engram.exe engram.exe
+          cargo build --release --target x86_64-pc-windows-msvc
+          copy target\x86_64-pc-windows-msvc\release\engram.exe engram.exe
           engram.exe --version
           engram.exe security-selftest
           engram.exe ed25519-selftest
@@ -118,7 +140,7 @@ jobs:
       - name: Generate & Verify SHA256SUMS.txt
         working-directory: release_assets
         run: |
-          sha256sum engram-linux-x86_64 engram-darwin-arm64 engram-windows-x86_64.exe engram-*.tar.gz engram-*.zip > SHA256SUMS.txt
+          sha256sum engram-linux-x86_64 engram-linux-arm64 engram-darwin-arm64 engram-darwin-x86_64 engram-windows-x86_64.exe engram-*.tar.gz engram-*.zip > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
 

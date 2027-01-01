@@ -158,7 +158,7 @@ export class EngramMcpClient {
     return this.request("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
-      clientInfo: { name: "dotengram-node-sdk", version: "2.5.0" },
+      clientInfo: { name: "dotengram-node-sdk", version: "1.0.0" },
     });
   }
 

@@ -3,6 +3,7 @@ pub mod capture;
 pub mod cartridge;
 pub mod cli;
 pub mod contradict;
+pub mod docbin;
 pub mod doctor;
 pub mod egb;
 pub mod egb1;

@@ -1,6 +1,6 @@
 [package]
 name = "engram"
-version = "2.5.0"
+version = "1.0.0"
 edition = "2021"
 description = "DotEngram — Drop-in Rust engine for swappable local AI memory cartridges"
 license = "Apache-2.0"
@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 ed25519-dalek = { version = "2", default-features = false, features = ["fast", "rand_core"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 getrandom = "0.2"
 libc = "0.2"
 libm = "0.2"

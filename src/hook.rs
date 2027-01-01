@@ -299,6 +299,8 @@ pub fn cmd_hook(
     let raw_prompt = if is_preinv {
         obj.get("lastUserInput")
             .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| obj.get("prompt").and_then(|v| v.as_str()))
             .unwrap_or("")
     } else {
         obj.get("prompt")

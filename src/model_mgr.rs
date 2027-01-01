@@ -8,7 +8,7 @@ use crate::egb::BertModel;
 use crate::hash::sha256_file_hex;
 use crate::os::{home_dir, now_ms};
 
-pub const ENGRAM_VERSION_STR: &str = "2.5.0-rust";
+pub const ENGRAM_VERSION_STR: &str = "1.0.0";
 
 #[derive(Debug, Clone, Copy)]
 pub struct ModelSpec {

@@ -392,3 +392,176 @@ fn test_egb1_egb2_and_wi2f_when_models_present() {
         assert!((norm2 - 1.0).abs() < 1e-3);
     }
 }
+
+fn make_zip_store(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    let mut cd = Vec::new();
+    for (name, data) in entries {
+        let lfh_off = body.len() as u32;
+        let nb = name.as_bytes();
+        // Local File Header (method 0 = STORE)
+        body.extend_from_slice(b"PK\x03\x04");
+        body.extend_from_slice(&20u16.to_le_bytes()); // version
+        body.extend_from_slice(&0u16.to_le_bytes()); // flags
+        body.extend_from_slice(&0u16.to_le_bytes()); // method = STORE
+        body.extend_from_slice(&0u32.to_le_bytes()); // mod time/date
+        body.extend_from_slice(&0u32.to_le_bytes()); // crc32
+        body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        body.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        body.extend_from_slice(nb);
+        body.extend_from_slice(data);
+
+        // Central Directory Header
+        cd.extend_from_slice(b"PK\x01\x02");
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes()); // method = STORE
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&lfh_off.to_le_bytes());
+        cd.extend_from_slice(nb);
+    }
+    let cd_off = body.len() as u32;
+    let cd_sz = cd.len() as u32;
+    let mut out = body;
+    out.extend_from_slice(&cd);
+    // EOCD
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_sz.to_le_bytes());
+    out.extend_from_slice(&cd_off.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn test_docbin_docx_pdf_ipynb_real_extraction_and_security() {
+    use engram::docbin::{extract_docx_paragraphs, extract_ipynb_lines, extract_pdf_lines};
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    // 1. Valid .docx (document + comments + XML entities)
+    let doc_xml = b"<w:document><w:body><w:p><w:r><w:t>Always store PCR primers at -20C &amp; box B.</w:t></w:r></w:p></w:body></w:document>";
+    let cmt_xml = b"<w:comments><w:comment><w:p><w:r><w:t>Reviewed by QA team for Q1 protocol.</w:t></w:r></w:p></w:comment></w:comments>";
+    let good_docx = make_zip_store(&[("word/document.xml", doc_xml), ("word/comments.xml", cmt_xml)]);
+    let paras = extract_docx_paragraphs(&good_docx).expect("valid docx must parse");
+    assert!(paras.iter().any(|p| p.contains("-20C & box B")));
+    assert!(paras.iter().any(|p| p.contains("QA team for Q1 protocol")));
+
+    // 2. Security: ZIP-slip traversal MUST fail closed
+    let slip_docx = make_zip_store(&[
+        ("../evil.txt", b"pwned"),
+        ("word/document.xml", doc_xml),
+    ]);
+    assert!(extract_docx_paragraphs(&slip_docx).is_err(), "ZIP-slip must fail closed");
+
+    // 3. Security: XXE DOCTYPE/ENTITY MUST fail closed
+    let xxe_xml = b"<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><w:document><w:p>&xxe;</w:p></w:document>";
+    let xxe_docx = make_zip_store(&[("word/document.xml", xxe_xml)]);
+    assert!(extract_docx_paragraphs(&xxe_docx).is_err(), "XXE must fail closed");
+
+    // 4. Security: Duplicate-EOCD polyglot MUST fail closed
+    let mut poly_docx = good_docx.clone();
+    poly_docx.extend_from_slice(&good_docx);
+    assert!(extract_docx_paragraphs(&poly_docx).is_err(), "Duplicate EOCD must fail closed");
+
+    // 5. Valid compressed /FlateDecode .pdf
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(b"BT /F1 12 Tf (Credit facility leverage cap is 3.75x EBITDA.) Tj ET")
+        .unwrap();
+    let comp = enc.finish().unwrap();
+    let mut good_pdf = format!(
+        "%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+        comp.len()
+    )
+    .into_bytes();
+    good_pdf.extend_from_slice(&comp);
+    good_pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+    let pdf_lines = extract_pdf_lines(&good_pdf).expect("valid flate pdf must parse");
+    assert!(pdf_lines.iter().any(|l| l.contains("3.75x EBITDA")));
+
+    // 6. Security: /Encrypt PDF MUST fail closed
+    let mut enc_pdf = good_pdf.clone();
+    enc_pdf.extend_from_slice(b"\ntrailer << /Encrypt 5 0 R >>\n");
+    assert!(extract_pdf_lines(&enc_pdf).is_err(), "Encrypted PDF must fail closed");
+
+    // 7. Security: Nested [/FlateDecode /FlateDecode] bomb MUST fail closed
+    let nested_pdf = b"%PDF-1.4\n1 0 obj\n<< /Filter [/FlateDecode /FlateDecode] >>\nstream\nhello\nendstream\n%%EOF\n";
+    assert!(extract_pdf_lines(nested_pdf).is_err(), "Nested FlateDecode must fail closed");
+
+    // 8. Valid .ipynb + corrupt .ipynb fail closed
+    let nb = br#"{"cells":[{"cell_type":"markdown","source":["Always pin NumPy < 2.0 in legacy pipeline.\n"]},{"cell_type":"code","source":"TIMEOUT_MS = 1500  # hard cap\n"}]}"#;
+    let nb_lines = extract_ipynb_lines(nb).expect("valid ipynb must parse");
+    assert!(nb_lines.iter().any(|l| l.contains("NumPy < 2.0")));
+    assert!(nb_lines.iter().any(|l| l.contains("TIMEOUT_MS = 1500")));
+    assert!(extract_ipynb_lines(b"{corrupt json").is_err());
+
+    // 9. End-to-end CLI `engram import` on binary dir + `--chunk-tokens 128 --stride 64`
+    let dir = temp_dir("docbin_cli");
+    let docs = dir.join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(docs.join("sop.docx"), &good_docx).unwrap();
+    fs::write(docs.join("memo.pdf"), &good_pdf).unwrap();
+    fs::write(docs.join("nb.ipynb"), nb).unwrap();
+    fs::write(docs.join("evil_slip.docx"), &slip_docx).unwrap();
+    fs::write(docs.join("enc.pdf"), &enc_pdf).unwrap();
+
+    let out_j = dir.join("out.jsonl");
+    let o1 = Command::new(bin_path())
+        .args(["import", docs.to_str().unwrap(), out_j.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(o1.status.success());
+    let v: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&o1.stdout).trim()).unwrap();
+    assert_eq!(v["files_imported"].as_u64().unwrap(), 3);
+    assert_eq!(v["rejected_corrupt_or_bomb"].as_u64().unwrap(), 2);
+    let saved = fs::read_to_string(&out_j).unwrap();
+    assert!(saved.contains("-20C & box B"));
+    assert!(saved.contains("3.75x EBITDA"));
+    assert!(saved.contains("NumPy < 2.0"));
+    assert!(!saved.contains("pwned"));
+
+    // Overlapping chunking preserves needle at end of long doc
+    let long_txt = format!(
+        "{} Critical covenant leverage cap is 3.85x EBITDA.",
+        "Routine administrative background preamble sentence here. ".repeat(120)
+    );
+    let long_p = dir.join("long.txt");
+    fs::write(&long_p, &long_txt).unwrap();
+    let chunk_j = dir.join("chunks.jsonl");
+    let o2 = Command::new(bin_path())
+        .args([
+            "import",
+            long_p.to_str().unwrap(),
+            chunk_j.to_str().unwrap(),
+            "--chunk-tokens",
+            "128",
+            "--stride",
+            "64",
+        ])
+        .output()
+        .unwrap();
+    assert!(o2.status.success());
+    let v2: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&o2.stdout).trim()).unwrap();
+    assert!(v2["imported"].as_u64().unwrap() >= 4);
+    assert!(fs::read_to_string(&chunk_j).unwrap().contains("3.85x EBITDA"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
