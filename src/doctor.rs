@@ -110,18 +110,32 @@ pub fn cmd_doctor(
     do_fix: bool,
 ) -> i32 {
     let t0 = now_ms();
-    let edir = repo_dir.join(".engram");
-    let jpath = jsonl_opt
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| edir.join("blocks.jsonl"));
-    let cpath = cart_opt
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| edir.join("project.engram"));
+    let loc = match crate::discovery::resolve(repo_dir, cart_opt) {
+        Ok(v) => v,
+        Err(e) => {
+            if as_json { println!("{}",serde_json::json!({"healthy":false,"error":e.to_string()})); }
+            else { eprintln!("doctor: {e}"); }
+            return 2;
+        }
+    };
+    let cpath = &loc.cart;
+    let jpath = jsonl_opt.or(loc.source.as_deref()).unwrap_or(Path::new(""));
+    let edir = cpath.parent().unwrap_or(repo_dir).to_owned();
     let apath = edir.join("audit.jsonl");
+    let home=crate::os::home_dir().unwrap_or_default();
+    let configured = |file:&Path| fs::read_to_string(file).is_ok_and(|s|s.contains("engram") && s.contains("hook"));
+    let integrations = [
+        ("Claude Code",configured(&home.join(".claude/settings.json"))),
+        ("Codex",configured(&home.join(".codex/hooks.json")) || configured(&repo_dir.join(".codex/hooks.json"))),
+        ("Gemini CLI",configured(&home.join(".gemini/settings.json"))),
+        ("OpenCode",home.join(".config/opencode/plugins/dotengram/dotengram.js").is_file() && home.join(".config/opencode/plugins/dotengram/package.json").is_file()),
+        ("Cursor",fs::read_to_string(home.join(".cursor/mcp.json")).is_ok_and(|s|s.contains("engram") && s.contains("mcp"))),
+    ];
+    let personal=home.join(".engram/me.engram").is_file();
 
     let mut fixed_orphans = 0usize;
     let mut fixed_gitignore = false;
-    if do_fix {
+    if do_fix && edir == repo_dir.join(".engram") {
         fixed_orphans = clean_orphans(&edir);
         fixed_gitignore = repair_gitignore(&edir);
     }
@@ -137,7 +151,7 @@ pub fn cmd_doctor(
     let mut crt_slots = 0u32;
     let mut crt_kdim = 0usize;
     let mut crt_nfl = 0.0f32;
-    if let Ok(c) = Cartridge::load_file(&cpath) {
+    if let Ok(c) = Cartridge::load_file(cpath) {
         crt_ok = true;
         crt_v3 = c.is_v3;
         crt_slots = c.hdr.n_slots;
@@ -210,7 +224,7 @@ pub fn cmd_doctor(
         issues += 1;
         rems.push("Corrupt .engram/usage.bin: delete and allow engram enrich to recreate cleanly");
     }
-    if !gi_ok {
+    if !gi_ok && edir == repo_dir.join(".engram") {
         warnings += 1;
         rems.push("Update .engram/.gitignore to ignore usage.bin and archive.jsonl (run engram init)");
     }
@@ -223,7 +237,7 @@ pub fn cmd_doctor(
     }
 
     // 6. Hygiene scan
-    let blks = load_jsonl_blocks(&jpath);
+    let blks = load_jsonl_blocks(jpath);
     let lim = blks.len().min(512);
     let mut hyg_active = 0usize;
     let mut hyg_dups = 0usize;
@@ -320,12 +334,33 @@ pub fn cmd_doctor(
         }
     }
 
+    // Probe the same search engine with a live slot. Never capture or print its text.
+    let model = eff_model.as_deref().and_then(|p| crate::egb::BertModel::load_file(p).ok());
+    if model_checked && model_valid && model.is_none() {
+        model_valid=false;
+        issues+=1;
+        rems.push("Could not load the model");
+    }
+    let mut probe="empty";
+    if let Ok(cart)=Cartridge::load_file(cpath) {
+        let qf=crate::temporal::QueryFilter::init(None,None,true).unwrap();
+        for i in (0..cart.n_slots()).filter(|&i|cart.slot_meta(i).alive!=0).take(3) {
+            probe="miss";
+            if let Ok((hits,_))=crate::retrieval::cart_search_long_prompt(&cart,model.as_ref(),None,cart.slot_text(i),0,0,Some(&qf),8,true) {
+                if hits.ids[..hits.n].contains(&(i as i32)) { probe="ok"; break; }
+            }
+        }
+    } else {probe="unavailable";}
+    if probe=="miss" {issues+=1;rems.push("No matching slot in retrieval probe. Check model and validity dates.");}
+    if loc.candidate.is_some() {warnings+=1;rems.push("Inspect the project cartridge before approving it with engram mount");}
     let healthy = issues == 0 && warnings == 0;
     let ms = now_ms() - t0;
 
     if as_json {
         let out = serde_json::json!({
             "cmd": "doctor",
+            "selection":loc.kind, "cartridge":cpath, "candidate":loc.candidate, "personal":personal,
+            "retrieval":probe, "configured":integrations.into_iter().collect::<std::collections::BTreeMap<_,_>>(),
             "healthy": healthy,
             "issues": issues,
             "warnings": warnings,
@@ -367,6 +402,9 @@ pub fn cmd_doctor(
             issues,
             warnings
         );
+        println!("  Memory ({}) {} · retrieval {} · personal {}",loc.kind,cpath.display(),probe,if personal {"ready"} else {"missing"});
+        if let Some(path)=loc.candidate {println!("  Pending approval {}",path.display());}
+        for (name,found) in integrations { println!("  {name}  {}",if found {"configured"} else {"not detected"}); }
         println!(
             "  [1] CRT3/NFL1:  {} (slots={}, k_dim={}, int8={}, noise_floor={:.4})",
             if crt_ok { "OK" } else { "FAIL" },
@@ -394,7 +432,13 @@ pub fn cmd_doctor(
         println!(
             "  [4] Telemetry:  usage={}, gitignore={}",
             if usage_st >= 0 { "OK" } else { "CORRUPT" },
-            if gi_ok { "OK" } else { "WARN" }
+            if gi_ok {
+                "OK"
+            } else if edir == repo_dir.join(".engram") {
+                "WARN"
+            } else {
+                "skipped"
+            }
         );
         println!("  [5] Orphans:    {} (*.tmp)", orphan_cnt);
         println!(

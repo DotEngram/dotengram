@@ -2,19 +2,20 @@
 
 **One `.engram` file gives Claude, ChatGPT, Gemini, and Cursor a single shared memory — automatically, on every prompt, with no bloated `CLAUDE.md`.**
 
-Stop copy-pasting project rules between AI tools like a human API. Drop one portable `.engram` memory cartridge into your repo and every agent stays in sync locally, in under a millisecond, with **zero cloud lock-in**.
-
----
-
-## Install & Run (30 seconds)
+## Install
 
 ```bash
 curl -fsSL https://dotengram.com/install.sh | sh
-engram setup
 ```
 
-1. `install.sh` downloads the SHA-256-verified binary + the `19.7 MB` local `engram-1` recall model (Apache-2.0, CPU-only; skip with `--no-model` or pick 14 languages with `--multilingual`), and **asks your permission** before scanning for installed AI tools (**Claude Code**, **OpenCode**, **Codex**, **Gemini / T3 Code**, **Cursor**) to connect automatic local memory hooks. Existing configs are backed up (`*.dotengram.bak`) and safely merged, and everything is reversible via `sh install.sh --uninstall-hooks` (or skip wiring with `--no-hooks`).
-2. `engram setup` imports your existing `CLAUDE.md` / `AGENTS.md` / `.cursorrules` / `README.md` into `.engram/project.engram` and automatically embeds them with your local model.
+The installer downloads the verified engine and English model, initializes personal memory and connects detected tools. Use `--no-hooks` to skip wiring or `--no-model` for lexical search. Disconnect with `curl -fsSL https://dotengram.com/install.sh | sh -s -- --uninstall-hooks`.
+
+Run `engram doctor` in a project to see the selected cartridge, a retrieval check and detected tool configurations. Each host controls its own permissions.
+
+The first project save creates private memory under `~/.engram/projects/`. Selection follows explicit paths or `ENGRAM_CARTRIDGE`, then a project mount, then private project memory, then `~/.engram/me.engram`. A nested Git checkout has its own memory.
+
+- To use an existing file, inspect it with `engram inspect ./team.engram`, then approve it with `engram mount ./team.engram` from the project. Mounts are read-only unless you provide the matching source with `--jsonl ./blocks.jsonl`. A writable mount recompiles the cartridge from that source.
+- Optionally run `engram setup` to import local instruction files and mount the generated project cartridge.
 
 *(Using Codex? Run `/hooks` once inside `codex` to approve DotEngram safely. Prefer Homebrew? `brew install DotEngram/tap/engram` · Build from source: `git clone https://github.com/DotEngram/engram && cd engram && sh install.sh --from-source`)*
 
@@ -23,7 +24,7 @@ engram setup
 ## Privacy & Transparency (No Black Boxes)
 
 - **100% local, zero telemetry:** No cloud account, no analytics, no background daemon, no prompt logging, and zero network calls during recall.
-- **Always visible by default:** Whenever DotEngram recalls, saves, updates, or forgets a memory, it displays a subtle 1-line status footer (`● DotEngram · recalled 1 memory (4.1 ms, 24 tok)` / `updated 1 memory (key v1 → v2)` / `forgot 1 memory (key)`). Control verbosity anytime with `ENGRAM_DISPLAY=none|compact|expanded` (default: `compact`), and switch to nudge-only mode (no automatic writes) anytime with `ENGRAM_AUTO_SAVE=0`.
+- **Memory activity:** DotEngram reports actions to the host without asking the model to write a footer. Set `ENGRAM_DISPLAY=compact` (default), `expanded` to show recalled/saved memory text, or `none` for silence. Set `ENGRAM_AUTO_SAVE=0` to disable automatic writes. [Host support and local activity log](integrations/README.md#memory-activity).
 - **Safe on untrusted files:** Every recalled block passes local prompt-injection filtering, risky policies never auto-save (`0/15` on adversarial red-team), you can X-ray any teammate's `.engram` file with `engram inspect team.engram` (zero disk writes), and `--scope env:prod` gives deterministic `0.0%` cross-environment isolation.
 
 ---
@@ -31,7 +32,7 @@ engram setup
 ## How It Works (Effortless by Default)
 
 1. **Fires automatically on every prompt** — No commands to remember. When your prompt needs a project rule, legal policy, or past decision, DotEngram injects *only* the exact relevant memories (`~24` tokens instead of dumping a massive `CLAUDE.md`). When your prompt is off-topic, it injects **0 tokens**.
-2. **Drag-and-drop memory cartridges** — Drop any `.engram` file (a teammate's onboarding pack, a compliance policy, or your personal `~/.engram/me.engram` preferences) into `.engram/` and your AI immediately knows it. Delete the file and it immediately forgets.
+2. **Portable cartridges** — Approve a file once per project with `engram mount`.
 3. **Shared across every AI you use** — Claude, ChatGPT/Codex, OpenCode, Gemini, Cursor, and T3 Code all read and write the exact same local `.engram` file.
 4. **Never goes stale, never locks you in** — Rules automatically supersede old versions, expire on schedule, flag contradictions with `[⚠️ conflict]`, and export back to plain Markdown or JSONL anytime (`engram export`).
 
@@ -67,7 +68,7 @@ Tested on a real-world **25,279-rule** multinational monorepo (`132` unseen quer
 ## Everyday Commands
 
 ```bash
-engram setup                              # One-time automatic setup for your repo
+engram setup                              # Optional import of project instructions
 engram remember --key auth --text "..."   # Save a rule (updates & checks conflicts)
 engram forget --key auth                  # Permanently remove a rule
 engram save                               # Compact current session context for a fresh chat

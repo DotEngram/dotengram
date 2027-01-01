@@ -1008,6 +1008,10 @@ pub fn save_jsonl_blocks(path: &Path, blocks: &[JsonlBlock]) -> io::Result<()> {
         map.insert("key".into(), serde_json::Value::String(b.key.clone()));
         map.insert("symbol".into(), serde_json::Value::String(b.key.clone()));
         map.insert("text".into(), serde_json::Value::String(b.text.clone()));
+        map.insert(
+            "char_len".into(),
+            serde_json::Value::Number((b.text.chars().count() as u64).into()),
+        );
         map.insert("alive".into(), serde_json::Value::Number((if b.alive { 1 } else { 0 }).into()));
         map.insert("version".into(), serde_json::Value::Number(b.version.max(1).into()));
         if !b.source_file.is_empty() {

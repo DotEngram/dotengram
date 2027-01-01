@@ -6,8 +6,7 @@
 # Privacy & transparency guarantee:
 #   - 100% local execution. Zero telemetry, zero analytics, zero prompt logging.
 #   - Binary downloads are verified against SHA-256 checksums before installation.
-#   - Never scans or modifies AI tool configs silently: interactive installs ask
-#     explicitly first; non-interactive shells skip wiring unless --connect is passed.
+#   - Connects detected AI tools by default. Pass --no-hooks to skip.
 #   - Every modified JSON config is backed up (*.dotengram.bak) and safely merged.
 #   - Fully reversible anytime via: sh install.sh --uninstall-hooks
 set -eu
@@ -18,13 +17,11 @@ CC_BIN="${CC:-cc}"
 VERSION="${ENGRAM_VERSION:-latest}"
 FROM_SOURCE=0
 DRY_RUN=0
-CONNECT_MODE="ask"   # ask | yes | no
+CONNECT_MODE="yes"
 UNINSTALL_HOOKS=0
 MODEL_CHOICE="engram-1"  # engram-1 | engram-1-multilingual | none
-MODEL_MODE="ask"         # ask | flag
 if [ "${ENGRAM_NO_MODEL:-0}" = "1" ]; then
   MODEL_CHOICE="none"
-  MODEL_MODE="flag"
 fi
 
 while [ "$#" -gt 0 ]; do
@@ -65,15 +62,12 @@ while [ "$#" -gt 0 ]; do
       ;;
     --no-model)
       MODEL_CHOICE="none"
-      MODEL_MODE="flag"
       ;;
     --english)
       MODEL_CHOICE="engram-1"
-      MODEL_MODE="flag"
       ;;
     --multilingual)
       MODEL_CHOICE="engram-1-multilingual"
-      MODEL_MODE="flag"
       ;;
     --uninstall-hooks)
       UNINSTALL_HOOKS=1
@@ -112,23 +106,24 @@ done
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 
 write_opencode_plugin() {
-  OC_PLUG_DIR="${HOME}/.config/opencode/plugins"
+  OC_PLUG_DIR="${HOME}/.config/opencode/plugins/dotengram"
   OC_PLUG_FILE="${OC_PLUG_DIR}/dotengram.js"
   mkdir -p "${OC_PLUG_DIR}"
-
-  if [ -f "${SCRIPT_DIR}/integrations/harnesses/opencode/dotengram.js" ]; then
-    cp "${SCRIPT_DIR}/integrations/harnesses/opencode/dotengram.js" "${OC_PLUG_FILE}"
-  else
-    cat <<'JSHOOK' > "${OC_PLUG_FILE}"
+  if [ -f "${OC_PLUG_DIR}.js" ]; then
+    mv "${OC_PLUG_DIR}.js" "${OC_PLUG_DIR}.js.dotengram.$$.bak"
+  fi
+  printf '%s\n' '{"name":"opencode-dotengram","version":"1.0.0","type":"module","exports":{".":"./dotengram.js","./tui":"./dotengram.js"}}' > "${OC_PLUG_DIR}/package.json"
+  cat <<'JSHOOK' > "$OC_PLUG_FILE"
 /**
  * DotEngram zero-click auto-fire memory plugin for OpenCode (v2.x).
  *
- * Drop this file into `~/.config/opencode/plugins/dotengram.js` (global)
- * or `.opencode/plugins/dotengram.js` (per project).
+ * Install this file together with package.json under plugins/dotengram/.
  *
- * - Auto-recalls relevant memories before every turn (~3 ms; 0 tokens off-topic)
+ * - Auto-recalls relevant memories before every turn (~4 ms; 0 tokens off-topic)
+ * - Renders an inline transcript indicator (`◈ DotEngram · recalled ...`)
+ *   without sending display text to the model
  * - 3-band write-intent:
- *     * >= 0.80 clear directive: auto-saves directly via `engram capture-hook`
+ *     * >= 0.80 clear directive: auto-saves directly via `engram hook`
  *       (speech-hardened & injection-filtered; opt-out via ENGRAM_AUTO_SAVE=0)
  *     * 0.45-0.79 borderline: injects a brief Memory Nudge so the agent can clean up & save
  * - Status indicator via `ENGRAM_DISPLAY=none|compact|expanded` (default: `compact`)
@@ -138,33 +133,20 @@ write_opencode_plugin() {
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 
-const ENGRAM_BIN = process.env.ENGRAM_BIN || "engram";
-const promptCache = new Map();
+const installed = join(homedir(), ".local", "bin", "engram");
+const ENGRAM_BIN = process.env.ENGRAM_BIN || (existsSync(installed) ? installed : "engram");
 
-function findCartridge(cwd) {
-  if (process.env.ENGRAM_CARTRIDGE && existsSync(process.env.ENGRAM_CARTRIDGE)) {
-    return process.env.ENGRAM_CARTRIDGE;
+function extractPromptText(p) {
+  if (typeof p === "string") return p.trim();
+  if (Array.isArray(p)) return p.map(extractPromptText).filter(Boolean).join("\n").trim();
+  if (p && typeof p === "object") {
+    if (typeof p.text === "string" && p.text.trim()) return p.text.trim();
+    if (Array.isArray(p.parts)) return extractPromptText(p.parts);
+    if (Array.isArray(p.content)) return extractPromptText(p.content);
   }
-  const candidates = [
-    join(cwd || process.cwd(), ".engram", "project.engram"),
-    join(homedir(), ".engram", "me.engram"),
-  ];
-  return candidates.find((p) => existsSync(p)) || null;
-}
-
-function findModel(cwd) {
-  if (process.env.ENGRAM_MODEL && existsSync(process.env.ENGRAM_MODEL)) {
-    return process.env.ENGRAM_MODEL;
-  }
-  const candidates = [
-    join(cwd || process.cwd(), ".engram", "engram-1-multilingual.engram.model"),
-    join(cwd || process.cwd(), ".engram", "engram-1.engram.model"),
-    join(homedir(), ".engram", "models", "engram-1-multilingual.engram.model"),
-    join(homedir(), ".engram", "models", "engram-1.engram.model"),
-  ];
-  return candidates.find((p) => existsSync(p)) || null;
+  return "";
 }
 
 function extractLastUserText(messages) {
@@ -172,215 +154,134 @@ function extractLastUserText(messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (!m || m.role !== "user") continue;
-    if (typeof m.content === "string" && m.content.trim()) {
-      return m.content.trim();
-    }
-    const items = Array.isArray(m.content)
-      ? m.content
-      : Array.isArray(m.parts)
-        ? m.parts
-        : [];
-    const texts = items
-      .filter((p) => p && typeof p.text === "string" && p.text.trim())
-      .map((p) => p.text.trim());
-    if (texts.length > 0) return texts.join("\n");
+    const text = extractPromptText(m);
+    if (text) return text;
   }
   return "";
 }
 
-function tryAutoCapture(cart, prompt, env, neuralConfirmed = false) {
-  const jsonl = join(dirname(cart), basename(cart) === "me.engram" ? "me.jsonl" : "blocks.jsonl");
-  const args = ["capture-hook", "--jsonl", jsonl, "--cart", cart];
-  if (neuralConfirmed) args.push("--neural-confirmed");
-  const proc = spawnSync(
-    ENGRAM_BIN,
-    args,
-    {
-      input: JSON.stringify({ user_message: prompt }),
-      encoding: "utf8",
-      timeout: 3000,
-      env,
-    },
-  );
-  if (proc.status !== 0 || !proc.stdout || !proc.stdout.trim()) return null;
-  try {
-    return JSON.parse(proc.stdout);
-  } catch {
-    return null;
-  }
-}
-
-function getDisplayMode() {
-  const v = (process.env.ENGRAM_DISPLAY || "compact").trim().toLowerCase();
-  if (v === "none" || v === "off" || v === "silent" || v === "0") return "none";
-  if (v === "expanded" || v === "verbose" || v === "full") return "expanded";
-  return "compact";
-}
-
-function previewText(str, maxChars = 76) {
-  const oneLine = String(str || "").replace(/\s+/g, " ").replace(/`/g, "").trim();
-  if (oneLine.length <= maxChars) return oneLine;
-  return `${oneLine.slice(0, maxChars).trimEnd()}…`;
-}
-
-function enrichPrompt(prompt, cwd) {
-  const clean = (prompt || "").trim();
-  if (clean.length < 3 || clean.startsWith("Generate a title")) return null;
-
-  const cart = findCartridge(cwd);
-  if (!cart) return null;
-
-  const cacheKey = `${cart}\0${clean}`;
-  if (promptCache.has(cacheKey)) {
-    return promptCache.get(cacheKey);
-  }
-
-  const model = findModel(cwd);
-  const env = { ...process.env, OMP_NUM_THREADS: "2" };
-  if (model && !env.ENGRAM_MODEL) env.ENGRAM_MODEL = model;
-
-  const args = ["enrich", cart, clean, "--adaptive-k", "--write-intent"];
-  if (model) args.push("--model", model);
-
-  const proc = spawnSync(ENGRAM_BIN, args, {
+// Rust owns retrieval, capture, and activity reporting for every host.
+function runHook(prompt, cwd) {
+  const proc = spawnSync(ENGRAM_BIN, ["hook"], {
+    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", prompt, cwd }),
     encoding: "utf8",
     timeout: 3000,
-    env,
   });
-
-  if (proc.status !== 0 || !proc.stdout || !proc.stdout.trim()) {
-    return null;
-  }
-
-  let res;
-  try {
-    res = JSON.parse(proc.stdout);
-  } catch {
-    return null;
-  }
-
-  const blocks = Array.isArray(res.blocks) ? res.blocks : [];
-  const badges = Array.isArray(res.conflict_badges) ? res.conflict_badges : [];
-  const wiScore = Number(res.write_intent_score || 0);
-  const wiNudge = Boolean(res.write_intent_nudge);
-  const wiUsedHead = Boolean(res.write_intent_used_head);
-  let wallMs = Number(res.wall_ms || 0);
-  const toks = Number(res.total_tokens || 0);
-
-  const autoSave = (process.env.ENGRAM_AUTO_SAVE ?? "1") !== "0";
-  let savedKey = "";
-  let savedVer = 0;
-  let savedSup = 0;
-  let nudgeText = "";
-  if (wiScore >= 0.8 && autoSave && clean.length <= 600) {
-    const cap = tryAutoCapture(cart, clean, env, wiUsedHead);
-    if (cap && cap.captured && !cap.blocked_sec) {
-      savedKey = String(cap.key || "memory");
-      savedVer = Number(cap.version || 1);
-      savedSup = Number(cap.superseded || 0);
-      wallMs += Number(cap.wall_ms || 0);
-    }
-  }
-  if (!savedKey && (wiNudge || wiScore >= 0.45)) {
-    nudgeText = `The user may have stated a persistent decision or preference (score ${wiScore.toFixed(2)}). Ask the user for confirmation before saving it via engram_remember.`;
-  }
-
-  if (blocks.length === 0 && !savedKey && !nudgeText) {
-    promptCache.set(cacheKey, null);
-    return null;
-  }
-
-  const displayMode = getDisplayMode();
-  const parts = [];
-  if (blocks.length > 0) {
-    const noun = blocks.length === 1 ? "memory" : "memories";
-    parts.push(`recalled ${blocks.length} ${noun}`);
-  }
-  const isUpdate = Boolean(savedKey && savedSup > 0 && savedVer > 1);
-  if (savedKey) {
-    parts.push(
-      isUpdate
-        ? `updated 1 memory (${savedKey} v${savedVer - 1} → v${savedVer})`
-        : `saved 1 memory (${savedKey})`,
-    );
-  }
-  const detail = blocks.length > 0 ? `${wallMs.toFixed(2)} ms, ${toks} tok` : `${wallMs.toFixed(2)} ms`;
-  const badgeLine = parts.length > 0 ? `● DotEngram · ${parts.join(", ")} (${detail})` : "";
-
-  const lines = [];
-  if (blocks.length > 0) {
-    lines.push("[DotEngram Memory — auto-retrieved locally]");
-    blocks.forEach((b, i) => {
-      const badge = i < badges.length && badges[i] ? `${badges[i]} ` : "";
-      lines.push(`- ${badge}${b}`);
-    });
-  }
-  if (savedKey) {
-    lines.push(
-      isUpdate
-        ? `[DotEngram Auto-Updated] Superseded memory under key \`${savedKey}\` (v${savedVer - 1} → v${savedVer}).`
-        : `[DotEngram Auto-Saved] Stored clear directive under key \`${savedKey}\`.`,
-    );
-  }
-  if (nudgeText) {
-    lines.push(`[DotEngram Memory Nudge] ${nudgeText}`);
-  }
-  if (displayMode !== "none" && badgeLine) {
-    if (displayMode === "expanded") {
-      const exp = [`*${badgeLine}*`];
-      blocks.forEach((b) => exp.push(`*  · ${previewText(b)}*`));
-      if (savedKey) {
-        exp.push(`*  · ${isUpdate ? "updated" : "saved"} \`${savedKey}\`: ${previewText(clean)}*`);
-      }
-      lines.push(
-        `[Visibility: If you used, saved, or updated any memory above, end your final reply with a blank line followed by this exact muted status block:\n${exp.join("\n")}]`,
-      );
-    } else {
-      lines.push(
-        `[Visibility: If you used, saved, or updated any memory above, end your final reply with a blank line followed by this exact muted status line: \`*${badgeLine}*\`]`,
-      );
-    }
-  }
-
-  const formatted = lines.join("\n");
-  if (promptCache.size > 64) promptCache.clear();
-  promptCache.set(cacheKey, formatted);
-  return formatted;
+  if (proc.status !== 0 || !proc.stdout) return {};
+  return JSON.parse(proc.stdout);
 }
+
+function parseResult(result) {
+  // Strip the legacy footer when a previous CLI is still on PATH.
+  const text = result.hookSpecificOutput?.additionalContext?.split("\n[Visibility:")[0]?.trim() || "";
+  const rawNotice = (result.systemMessage || "").trim();
+  const description = rawNotice ? rawNotice.replace(/^●\s*/, "") : "";
+  return { text, rawNotice, description };
+}
+
+// Shared by the server and TUI entries (used for save-only turns or fallback hosts).
+const activity = {
+  id: "dotengram",
+  methods: {},
+  events: {
+    notice: {
+      schema: {
+        type: "object",
+        properties: { sessionID: { type: "string" }, message: { type: "string" } },
+        required: ["sessionID", "message"],
+        additionalProperties: false,
+      },
+    },
+  },
+};
 
 export default {
   id: "dotengram",
   async setup(ctx) {
+    if (ctx.ui && ctx.client?.rpc) {
+      return ctx.client.rpc(activity).events.on("notice", ({ data }) => {
+        if (ctx.ui.router.current().sessionID === data.sessionID) {
+          ctx.ui.toast.show({ message: data.message, variant: "info" });
+        }
+      });
+    }
     if (!ctx?.session?.hook) return;
-    await ctx.session.hook("context", async (turn) => {
+    let channel;
+    try {
+      channel = await ctx.rpc?.register(activity, {});
+    } catch { /* Older hosts can still recall without a UI. */ }
+
+    const pendingBySession = new Map();
+    const handledMessages = new Set();
+    const fallbackCache = new Map();
+
+    const rememberHandled = (key) => {
+      if (!key) return;
+      if (handledMessages.size >= 128) handledMessages.delete(handledMessages.values().next().value);
+      handledMessages.add(key);
+    };
+
+    await ctx.session.hook("prompt", ({ sessionID, messageID, prompt }) => {
+      const text = extractPromptText(prompt);
+      if (text.length < 3 || text.startsWith("Generate a title")) return;
+      if (pendingBySession.size >= 64) pendingBySession.delete(pendingBySession.keys().next().value);
+      pendingBySession.set(sessionID, {
+        messageID,
+        prompt: text,
+        cwd: ctx.location?.directory || process.cwd(),
+      });
+    });
+
+    await ctx.session.hook("experimental.step", async (step) => {
       try {
-        if (turn?.agent === "title") return;
-        const prompt = extractLastUserText(turn?.messages);
-        if (!prompt) return;
+        if (!step?.first) return;
+        const req = pendingBySession.get(step.sessionID);
+        if (!req) return;
+        pendingBySession.delete(step.sessionID);
+        rememberHandled(JSON.stringify([step.sessionID, req.messageID, req.prompt]));
 
-        const mem = enrichPrompt(prompt, process.cwd());
-        if (!mem) return;
-
-        if (Array.isArray(turn.system) && turn.system.length > 0) {
-          const first = turn.system[0];
-          if (typeof first === "string") {
-            if (!first.includes("[DotEngram")) {
-              turn.system[0] = `${first}\n\n${mem}`;
-            }
-          } else if (first && typeof first.text === "string") {
-            if (!first.text.includes("[DotEngram")) {
-              turn.system[0] = { ...first, text: `${first.text}\n\n${mem}` };
-            }
-          }
+        const { text, rawNotice, description } = parseResult(runHook(req.prompt, req.cwd));
+        if (text) {
+          step.messages.push(description ? { text, description } : { text });
+        } else if (rawNotice) {
+          await channel?.events.emit("notice", { sessionID: step.sessionID, message: rawNotice });
         }
       } catch {
-        // fail open
+        // A missing engine or unsupported UI must not interrupt the agent.
+      }
+    });
+
+    await ctx.session.hook("context", async (turn) => {
+      try {
+        if (turn?.agent === "title" || !Array.isArray(turn.system)) return;
+        const prompt = extractLastUserText(turn.messages);
+        if (prompt.length < 3 || prompt.startsWith("Generate a title")) return;
+        const last = turn.messages.findLast((m) => m.role === "user");
+        const id = last?.id || last?.info?.id;
+        if (handledMessages.has(JSON.stringify([turn.sessionID, id, prompt]))) return;
+
+        const cwd = ctx.location?.directory || process.cwd();
+        const key = id && JSON.stringify([cwd, turn.sessionID, id, prompt]);
+        let parsed = key && fallbackCache.get(key);
+        const fresh = !parsed;
+        if (fresh) {
+          parsed = parseResult(runHook(prompt, cwd));
+          if (fallbackCache.size >= 64) fallbackCache.delete(fallbackCache.keys().next().value);
+          if (key) fallbackCache.set(key, parsed);
+        }
+        if (parsed.text && !turn.system.some((s) => (s?.text ?? s) === parsed.text)) {
+          turn.system.push(typeof turn.system[0] === "string" ? parsed.text : { type: "text", text: parsed.text });
+        }
+        if (fresh && parsed.rawNotice) {
+          await channel?.events.emit("notice", { sessionID: turn.sessionID, message: parsed.rawNotice });
+        }
+      } catch {
+        // A missing engine or unsupported UI must not interrupt the agent.
       }
     });
   },
 };
 JSHOOK
-  fi
 }
 
 manage_cli_hooks() {
@@ -438,7 +339,7 @@ def save_json_with_backup(path: Path, data: dict, existed: bool) -> None:
     os.replace(tmp, path)
 
 
-def merge_nested_user_prompt_hook(path: Path, include_matcher: bool) -> str:
+def merge_nested_user_prompt_hook(path: Path, include_matcher: bool, event="UserPromptSubmit") -> str:
     try:
         data, existed = load_json_safe(path)
     except Exception as exc:
@@ -446,16 +347,16 @@ def merge_nested_user_prompt_hook(path: Path, include_matcher: bool) -> str:
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         return f"skipped ({path}: unexpected hooks structure)"
-    ups = hooks.setdefault("UserPromptSubmit", [])
+    ups = hooks.setdefault(event, [])
     if not isinstance(ups, list):
-        return f"skipped ({path}: unexpected UserPromptSubmit structure)"
+        return f"skipped ({path}: unexpected hook structure)"
 
     if action == "connect":
         if any(is_dotengram_entry(item) for item in ups):
             return f"already connected ({path})"
         entry = {
             "hooks": [
-                {"type": "command", "command": hook_cmd, "timeout": 5}
+                {"type": "command", "command": hook_cmd, "timeout": 5000 if event == "BeforeAgent" else 5}
             ]
         }
         if include_matcher:
@@ -470,9 +371,9 @@ def merge_nested_user_prompt_hook(path: Path, include_matcher: bool) -> str:
         if len(new_ups) == len(ups):
             return ""
         if new_ups:
-            hooks["UserPromptSubmit"] = new_ups
+            hooks[event] = new_ups
         else:
-            hooks.pop("UserPromptSubmit", None)
+            hooks.pop(event, None)
         if not hooks:
             data.pop("hooks", None)
         save_json_with_backup(path, data, existed)
@@ -547,7 +448,7 @@ def merge_cursor_mcp(path: Path) -> str:
             return f"already connected ({path})"
         servers["engram"] = {
             "command": engram_bin if os.path.exists(engram_bin) else "engram",
-            "args": ["mcp", ".engram/blocks.jsonl", ".engram/project.engram"],
+            "args": ["mcp"],
         }
         save_json_with_backup(path, data, existed)
         return f"connected ({path})"
@@ -575,6 +476,10 @@ if claude_dir.is_dir() or (action == "connect" and shutil.which("claude")):
 gemini_dir = home / ".gemini"
 t3_dir = home / ".t3"
 if gemini_dir.is_dir() or t3_dir.is_dir() or (action == "connect" and shutil.which("gemini")):
+    if gemini_dir.is_dir() or (action == "connect" and shutil.which("gemini")):
+        r = merge_nested_user_prompt_hook(gemini_dir / "settings.json", False, "BeforeAgent")
+        if r:
+            results.append(("Gemini CLI", r))
     r = merge_gemini_pre_invocation(gemini_dir / "config" / "hooks.json")
     if r:
         results.append(("Gemini / T3 Code", r))
@@ -600,6 +505,13 @@ if action == "uninstall":
     if opencode_plugin.exists():
         opencode_plugin.unlink()
         results.append(("OpenCode", f"removed ({opencode_plugin})"))
+    package = opencode_plugin.with_suffix("")
+    if (package / "dotengram.js").is_file() and not package.is_symlink():
+        (package / "dotengram.js").unlink()
+        (package / "package.json").unlink(missing_ok=True)
+        if not any(package.iterdir()):
+            package.rmdir()
+        results.append(("OpenCode", f"removed ({package})"))
     hook_path = Path(hook_py)
     if hook_path.exists():
         hook_path.unlink()
@@ -622,7 +534,7 @@ PYMERGE
   if [ "${ACTION}" = "connect" ]; then
     if [ -d "${HOME}/.config/opencode" ] || command -v opencode >/dev/null 2>&1; then
       write_opencode_plugin
-      echo "  ✓ OpenCode           connected (${HOME}/.config/opencode/plugins/dotengram.js)"
+      echo "  ✓ OpenCode           connected (${HOME}/.config/opencode/plugins/dotengram/)"
     fi
   fi
 }
@@ -698,7 +610,7 @@ if [ "${DRY_RUN}" -eq 1 ]; then
   echo "  release_url:  ${BIN_URL}"
   echo "  sha256_url:   ${SHA_URL}"
   echo "  local_model:  ${MODEL_CHOICE} (saved to \$HOME/.engram/models; skip with --no-model)"
-  echo "  hook_wiring:  ${CONNECT_MODE} (interactive prompt unless --connect or --no-hooks)"
+  echo "  hook_wiring:  ${CONNECT_MODE} (use --no-hooks to skip)"
   if [ "${FROM_SOURCE}" -eq 1 ] || [ -f "${SRC_MANIFEST}" ]; then
     echo "  source_path:  ${SRC_MANIFEST}"
   fi
@@ -761,23 +673,6 @@ echo ""
 echo "✓ Installed engram (${INSTALLED_VIA}) → ${PREFIX}/bin/engram"
 "${PREFIX}/bin/engram" --version
 
-# Interactive local AI model choice (defaults to English 20 MB; flags override)
-if [ "${MODEL_MODE}" = "ask" ] && [ -z "${CI:-}" ] && [ -z "${NONINTERACTIVE:-}" ] && [ -t 1 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
-  echo "" > /dev/tty
-  echo "Choose your local AI model (runs 100% on-device):" > /dev/tty
-  echo "  [1] English — 20 MB (default)" > /dev/tty
-  echo "  [2] Multilingual (14 languages) — 68 MB" > /dev/tty
-  printf "Select [1/2] (Enter for English): " > /dev/tty
-  MODEL_ANS=""
-  if IFS= read -r MODEL_ANS < /dev/tty; then
-    case "${MODEL_ANS}" in
-      2|[Mm]|[Mm][Uu][Ll][Tt][Ii]*) MODEL_CHOICE="engram-1-multilingual" ;;
-      [Nn]|[Nn][Oo]|[Ss][Kk][Ii][Pp]) MODEL_CHOICE="none" ;;
-      *) MODEL_CHOICE="engram-1" ;;
-    esac
-  fi
-fi
-
 # Local AI model download (SHA-256 verified, Apache-2.0, CPU-only)
 if [ "${MODEL_CHOICE}" != "none" ]; then
   MODEL_DIR="${HOME}/.engram/models"
@@ -814,36 +709,10 @@ else
   echo "Skipped local AI model download (pull anytime with: engram model pull engram-1)."
 fi
 
-# Optional, transparent AI tool auto-connection (never silent in non-interactive shells)
-SHOULD_CONNECT=0
-if [ "${CONNECT_MODE}" = "yes" ]; then
-  SHOULD_CONNECT=1
-elif [ "${CONNECT_MODE}" = "ask" ]; then
-  if [ -z "${CI:-}" ] && [ -z "${NONINTERACTIVE:-}" ] && [ -t 1 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
-    echo "" > /dev/tty
-    echo "Connect your AI coding tools automatically?" > /dev/tty
-    echo "DotEngram can scan for installed coding CLIs / harnesses" > /dev/tty
-    echo "(Claude Code, OpenCode, Codex, Gemini / T3 Code, Cursor)" > /dev/tty
-    echo "and wire automatic local memory hooks into their config files." > /dev/tty
-    echo "  • 100% local — zero telemetry, zero network calls, zero prompt logging" > /dev/tty
-    echo "  • Existing configs are backed up (*.dotengram.bak) and safely merged" > /dev/tty
-    echo "  • Reversible anytime: sh install.sh --uninstall-hooks" > /dev/tty
-    printf "Scan and connect detected coding tools now? [Y/n] " > /dev/tty
-    ANSWER=""
-    if IFS= read -r ANSWER < /dev/tty; then
-      case "${ANSWER}" in
-        ""|[Yy]|[Yy][Ee][Ss]) SHOULD_CONNECT=1 ;;
-        *) SHOULD_CONNECT=0 ;;
-      esac
-    fi
-  else
-    echo ""
-    echo "Non-interactive shell detected — skipping AI tool hook wiring."
-    echo "Re-run with '--connect' to auto-wire detected CLIs, or see integrations/README.md."
-  fi
-fi
+"${PREFIX}/bin/engram" init-personal
+echo "✓ Personal memory ready"
 
-if [ "${SHOULD_CONNECT}" -eq 1 ]; then
+if [ "${CONNECT_MODE}" = "yes" ]; then
   echo ""
   echo "Connecting detected AI coding tools..."
   manage_cli_hooks connect
@@ -861,4 +730,4 @@ case ":${PATH}:" in
     echo ""
     ;;
 esac
-echo "Next step: cd your-project && engram setup"
+echo "Check your project with engram doctor."

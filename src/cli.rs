@@ -30,6 +30,7 @@ fn print_usage(prog: &str) {
     eprintln!(
         "engram {} \u{2014} Swappable Memory Cartridges for Any AI Agent (Pure Rust)\n\
 Usage:\n\
+  {p} mount <cart.engram> [--jsonl <source.jsonl>]\n\
   {p} setup [repo_dir] [--dry-run] [--json]\n\
   {p} init [repo_dir]\n\
   {p} map <repo_dir> [out_blocks.jsonl] [--changed-files <f1,f2>] [--compile <cart.engram>]\n\
@@ -55,7 +56,7 @@ Usage:\n\
   {p} audit-verify <audit.jsonl>\n\
   {p} model <list|info|verify|pull> ...\n\
   {p} keygen <priv.key> <pub.key>  |  sign <cart> <priv> [sig]  |  verify <cart> <pub> [sig]\n\
-  {p} mcp <blocks.jsonl> [cart.engram] [--model <m.engram.model>]\n\
+  {p} mcp [<blocks.jsonl> [cart.engram]] [--model <m.engram.model>]\n\
   {p} embed <model> \"<text>\"  |  embed-batch <model> <tsv>  |  wi-eval <head.bin> <scale> \"<prompt>\"\n\
   {p} ci-check <blocks.jsonl>  |  compact <blocks.jsonl> <cart.engram>  |  gc [dir]  |  genswap <dir> <prefix> <cart>  |  norm \"<text>\"\n\
   {p} security-selftest  |  ed25519-selftest  |  audit-selftest  |  version | --version | --help",
@@ -83,6 +84,19 @@ pub fn run_cli(args: &[String]) -> i32 {
             let backend = "PORTABLE_SCALAR_RUST";
             println!("engram {} ({})", ENGRAM_VERSION_STR, backend);
             0
+        }
+        "init-personal" => match crate::discovery::init_personal() {
+            Ok(()) => 0,
+            Err(e) => { eprintln!("personal memory: {e}"); 1 }
+        },
+        "mount" => {
+            if !(args.len()==3 || (args.len()==5 && args[3]=="--jsonl")) {
+                eprintln!("usage: engram mount <cartridge> [--jsonl <source>]"); return 2;
+            }
+            match crate::discovery::mount(Path::new("."), Path::new(&args[2]), args.get(4).map(Path::new)) {
+                Ok(()) => { println!("Mounted {} ({})",args[2],if args.len()==3 {"read-only"} else {"writable"}); 0 }
+                Err(e) => { eprintln!("mount: {e}"); 1 }
+            }
         }
         "init" => {
             let root = args.get(2).map(Path::new).unwrap_or_else(|| Path::new("."));
@@ -515,10 +529,6 @@ pub fn run_cli(args: &[String]) -> i32 {
             cmd_hook(cart_p.as_deref(), jsonl_p.as_deref(), model_p.as_deref())
         }
         "mcp" => {
-            if args.len() < 3 {
-                print_usage(prog);
-                return 1;
-            }
             let mut j_p: Option<PathBuf> = None;
             let mut c_p: Option<PathBuf> = None;
             let mut m_p: Option<PathBuf> = None;
@@ -537,11 +547,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                     i += 1;
                 }
             }
-            let Some(jp) = j_p else {
-                print_usage(prog);
-                return 1;
-            };
-            cmd_mcp_stdio(&jp, c_p.as_deref(), m_p.as_deref())
+            cmd_mcp_stdio(j_p.as_deref(), c_p.as_deref(), m_p.as_deref())
         }
         "remember" => {
             if args.len() < 4 {
@@ -629,9 +635,6 @@ pub fn run_cli(args: &[String]) -> i32 {
                     i += 1;
                 }
             }
-            if shorthand && jpath == ".engram/blocks.jsonl" {
-                let _ = std::fs::create_dir_all(".engram");
-            }
             if flag_mode {
                 for p in pos_args {
                     if cart_s.is_none() && has_suffix_ci(p, ".engram") {
@@ -669,6 +672,17 @@ pub fn run_cli(args: &[String]) -> i32 {
                 println!("{{\"cmd\":\"remember\",\"ok\":false,\"error\":\"missing_key_or_text\"}}");
                 return 2;
             };
+            if shorthand && !args.iter().any(|a| a=="--cart" || a=="--jsonl") {
+                match crate::discovery::resolve(Path::new("."), None).and_then(|loc|loc.writable()) {
+                    Ok((src, cart)) => {
+                        jpath=src.to_string_lossy().into_owned();
+                        cart_s=Some(cart.to_string_lossy().into_owned());
+                    }
+                    Err(e) => {eprintln!("remember: {e}"); return 1;}
+                }
+            } else if shorthand && jpath==".engram/blocks.jsonl" {
+                let _ = std::fs::create_dir_all(".engram");
+            }
             cmd_remember(
                 Path::new(&jpath),
                 &k,
@@ -732,11 +746,26 @@ pub fn run_cli(args: &[String]) -> i32 {
                         i += 1;
                     }
                 }
-                if j_p.is_none() && k_p.as_ref().is_some_and(|s| !s.is_empty()) {
-                    j_p = Some(".engram/blocks.jsonl".to_string());
-                    if c_p.is_none() {
-                        c_p = Some(".engram/project.engram".to_string());
+                if j_p.is_none() && c_p.is_none() && k_p.as_ref().is_some_and(|s| !s.is_empty()) {
+                    let resolved = crate::discovery::resolve(Path::new("."), None).and_then(|loc| {
+                        if loc.kind == "personal" {
+                            Ok((loc.source.unwrap(), loc.cart))
+                        } else {
+                            loc.writable()
+                        }
+                    });
+                    match resolved {
+                        Ok((src, cart)) => {
+                            j_p = Some(src.to_string_lossy().into_owned());
+                            c_p = Some(cart.to_string_lossy().into_owned());
+                        }
+                        Err(e) => {
+                            eprintln!("forget: {e}");
+                            return 1;
+                        }
                     }
+                } else if j_p.is_none() && k_p.as_ref().is_some_and(|s| !s.is_empty()) {
+                    j_p = Some(".engram/blocks.jsonl".to_string());
                 }
                 let (Some(jp), Some(kp)) = (j_p, k_p.filter(|s| !s.is_empty())) else {
                     println!("{{\"cmd\":\"forget\",\"ok\":false,\"error\":\"missing_jsonl_or_key\"}}");
@@ -759,6 +788,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             };
             match forget_slot_inplace(Path::new(&args[2]), slot) {
                 Ok(res) => {
+                    crate::activity::log(&crate::activity::mutation("forgotten", &res.forgot_key));
                     let det = format!("slot={},gdpr_shred=true", slot);
                     audit_auto_log(Path::new(&args[2]), "forget", &args[2], &det);
                     println!(

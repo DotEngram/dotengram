@@ -14,7 +14,7 @@ use crate::model_mgr::{
     resolve_personal_me,
 };
 use crate::norm::MAX_PROMPT_BYTES;
-use crate::os::{home_dir, now_epoch, now_ms};
+use crate::os::{now_epoch, now_ms};
 use crate::retrieval::{
     cart_search_long_prompt, est_tokens, select_elbow_k, select_neural_elbow_k, ADAPTIVE_MAX_K,
     DEFAULT_ELBOW_RAT, MAX_TOKENS_HARD, MULTIHOP_MAX_OUT,
@@ -72,58 +72,9 @@ pub fn extract_clean_prompt(raw: &str) -> String {
 }
 
 pub fn find_cartridge(cwd: &str, cart_opt: Option<&Path>) -> Option<PathBuf> {
-    if let Some(cp) = cart_opt {
-        if cp.is_file() {
-            return Some(cp.to_path_buf());
-        }
-    }
-    if let Ok(env_c) = std::env::var("ENGRAM_CARTRIDGE") {
-        if !env_c.is_empty() {
-            let p = PathBuf::from(&env_c);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    let mut cur = if !cwd.is_empty() {
-        PathBuf::from(cwd)
-    } else {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-    };
-    for _ in 0..32 {
-        let cand = cur.join(".engram").join("project.engram");
-        if cand.is_file() {
-            return Some(cand);
-        }
-        let git = cur.join(".git");
-        if git.exists() {
-            break;
-        }
-        if !cur.pop() {
-            break;
-        }
-    }
-    if let Some(h) = home_dir() {
-        let me_c = h.join(".engram").join("me.engram");
-        if me_c.is_file() {
-            return Some(me_c);
-        }
-    }
-    None
-}
-
-fn derive_jsonl_path(cart_path: &Path, jsonl_opt: Option<&Path>) -> PathBuf {
-    if let Some(jp) = jsonl_opt {
-        return jp.to_path_buf();
-    }
-    let is_me = cart_path.file_name().and_then(|s| s.to_str()) == Some("me.engram");
-    let fname = if is_me { "me.jsonl" } else { "blocks.jsonl" };
-    if let Some(p) = cart_path.parent() {
-        if !p.as_os_str().is_empty() {
-            return p.join(fname);
-        }
-    }
-    PathBuf::from(fname)
+    let dir = Path::new(if cwd.is_empty() { "." } else { cwd });
+    let loc = crate::discovery::resolve(dir, cart_opt).ok()?;
+    loc.cart.is_file().then_some(loc.cart)
 }
 
 #[derive(Default)]
@@ -241,13 +192,13 @@ fn hook_capture_save_inproc(
     let det = format!("key={},ver={},sup={}", key, next_ver, superseded_cnt);
     audit_auto_log(&target_jsonl, "capture_hook", &key, &det);
 
-    if !target_cart.as_os_str().is_empty() {
-        let _ = compile_jsonl_preserving_model(&target_jsonl, &target_cart, model_path_opt);
+    if !target_cart.as_os_str().is_empty() && compile_jsonl_preserving_model(&target_jsonl, &target_cart, model_path_opt).is_err() {
+        return out;
     }
 
     out.saved = true;
     out.key = key;
-    out.preview_text = format_preview_line(&text, 120);
+    out.preview_text = format_preview_line(&text, 512);
     out.version = next_ver;
     out.superseded = superseded_cnt;
     out
@@ -323,11 +274,12 @@ pub fn cmd_hook(
         return 0;
     }
 
-    let Some(cart_path) = find_cartridge(cwd, cart_opt) else {
+    let dir = Path::new(if cwd.is_empty() { "." } else { cwd });
+    let Ok(location) = crate::discovery::resolve(dir, cart_opt) else {
         println!("{{}}");
         return 0;
     };
-    let jsonl_path = derive_jsonl_path(&cart_path, jsonl_opt);
+    let cart_path = &location.cart;
 
     let model_path = model_opt
         .filter(|p| p.is_file())
@@ -340,7 +292,7 @@ pub fn cmd_hook(
         return 0;
     }
 
-    let Ok(cart) = Cartridge::load_file(&cart_path) else {
+    let Ok(cart) = Cartridge::load_file(cart_path) else {
         println!("{{}}");
         return 0;
     };
@@ -484,13 +436,15 @@ pub fn cmd_hook(
     let mut cap_out = CaptureSaveOutcome::default();
     let mut cap_vetoed = false;
     if wir.score >= 0.80 && auto_save_on && plen <= 600 {
-        cap_out = hook_capture_save_inproc(
-            &jsonl_path,
-            &cart_path,
+        if let Ok((source, target)) = location.writable() {
+            cap_out = hook_capture_save_inproc(
+            jsonl_opt.unwrap_or(&source),
+            &target,
             model_path.as_deref(),
             &clean_prompt,
             wir.used_head,
-        );
+            );
+        }
         if !cap_out.saved {
             cap_vetoed = true;
         }
@@ -525,17 +479,12 @@ pub fn cmd_hook(
     let dmode = get_display_mode();
     let save_action = if cap_out.saved {
         if cap_out.superseded > 0 && cap_out.version > 1 {
-            format!(
-                "updated 1 memory ({} v{} \u{2192} v{})",
-                cap_out.key,
-                cap_out.version - 1,
-                cap_out.version
-            )
+            "updated 1 memory"
         } else {
-            format!("saved 1 memory ({})", cap_out.key)
+            "saved 1 memory"
         }
     } else {
-        String::new()
+        ""
     };
 
     let n_out = out_slots.len();
@@ -553,18 +502,11 @@ pub fn cmd_hook(
             if n_out == 1 { "memory" } else { "memories" }
         )
     } else {
-        save_action.clone()
+        save_action.to_string()
     };
 
     let badge_line = if !status_parts.is_empty() {
-        if n_out > 0 {
-            format!(
-                "\u{25CF} DotEngram \u{00B7} {} ({:.2} ms, {} tok)",
-                status_parts, ms, tot_toks
-            )
-        } else {
-            format!("\u{25CF} DotEngram \u{00B7} {} ({:.2} ms)", status_parts, ms)
-        }
+        format!("\u{25CF} DotEngram \u{00B7} {} ({:.2} ms)", status_parts, ms)
     } else {
         String::new()
     };
@@ -580,24 +522,6 @@ pub fn cmd_hook(
             ctx.push_str(cart.slot_text(si));
         }
     }
-    if cap_out.saved {
-        if !ctx.is_empty() {
-            ctx.push('\n');
-        }
-        if cap_out.superseded > 0 && cap_out.version > 1 {
-            ctx.push_str(&format!(
-                "[DotEngram Auto-Updated] Superseded memory under key `{}` (v{} \u{2192} v{}).",
-                cap_out.key,
-                cap_out.version - 1,
-                cap_out.version
-            ));
-        } else {
-            ctx.push_str(&format!(
-                "[DotEngram Auto-Saved] Stored clear directive under key `{}`.",
-                cap_out.key
-            ));
-        }
-    }
     if has_nudge {
         if !ctx.is_empty() {
             ctx.push('\n');
@@ -608,70 +532,32 @@ pub fn cmd_hook(
         ));
     }
 
-    let mut exp_md = String::new();
-    let mut exp_sys = String::new();
-    if dmode > 0 && !badge_line.is_empty() {
-        if dmode == 1 {
-            if !ctx.is_empty() {
-                ctx.push('\n');
-            }
-            ctx.push_str(&format!(
-                "[Visibility: If you used, saved, or updated any memory above, end your final reply with a blank line followed by this exact muted status line: `*{}*`]",
-                badge_line
-            ));
-        } else {
-            if !ctx.is_empty() {
-                ctx.push('\n');
-            }
-            ctx.push_str(&format!(
-                "[Visibility: If you used, saved, or updated any memory above, end your final reply with a blank line followed by this exact muted status block:\n*{}*",
-                badge_line
-            ));
-            exp_md.push_str(&format!("> **{}**", badge_line));
-            exp_sys.push_str(&badge_line);
-            for &si in &out_slots {
-                let prev = format_preview_line(cart.slot_text(si), 76);
-                let sym = cart.slot_sym(si);
-                ctx.push_str("\n*  \u{00B7} ");
-                exp_md.push_str("\n> - ");
-                exp_sys.push_str("\n  \u{00B7} ");
-                if !sym.is_empty() {
-                    ctx.push_str(&format!("`{}`: ", sym));
-                    exp_md.push_str(&format!("`{}`: ", sym));
-                    exp_sys.push_str(&format!("{}: ", sym));
-                }
-                ctx.push_str(&prev);
-                ctx.push('*');
-                exp_md.push_str(&format!("_{}_", prev));
-                exp_sys.push_str(&prev);
-            }
-            if cap_out.saved {
-                let prev = format_preview_line(&cap_out.preview_text, 76);
-                let verb = if cap_out.superseded > 0 && cap_out.version > 1 {
-                    "updated"
-                } else {
-                    "saved"
-                };
-                ctx.push_str(&format!(
-                    "\n*  \u{00B7} {} `{}`: {}*",
-                    verb, cap_out.key, prev
-                ));
-                exp_md.push_str(&format!("\n> - {} `{}`: _{}_", verb, cap_out.key, prev));
-                exp_sys.push_str(&format!("\n  \u{00B7} {} {}: {}", verb, cap_out.key, prev));
-            }
-            ctx.push(']');
+    if n_out > 0 {
+        let keys: Vec<_> = out_slots.iter().map(|&i| cart.slot_sym(i)).collect();
+        crate::activity::log(&crate::activity::recalled(&keys, tot_toks, ms));
+    }
+    if cap_out.saved {
+        let action = if cap_out.superseded > 0 { "updated" } else { "saved" };
+        crate::activity::log(&crate::activity::mutation(action, &cap_out.key));
+    }
+
+    // Display modes affect only host output, never the injected context.
+    let mut notice = badge_line;
+    if dmode == 2 {
+        for &si in &out_slots {
+            let prev = format_preview_line(cart.slot_text(si), 512);
+            notice.push_str(&format!("\n  · {}", prev));
+        }
+        if cap_out.saved {
+            notice.push_str(&format!("\n  · {}", format_preview_line(&cap_out.preview_text, 512)));
         }
     }
 
     let json_out = if is_preinv {
         let mut sm = serde_json::Map::new();
         sm.insert("systemMessage".into(), ctx.into());
-        if dmode > 0 && !badge_line.is_empty() {
-            let md = if dmode == 2 && !exp_md.is_empty() {
-                exp_md
-            } else {
-                format!("> **{}**", badge_line)
-            };
+        if dmode > 0 && !notice.is_empty() {
+            let md = format!("> {}", notice.replace('\n', "\n> "));
             sm.insert("metadata".into(), serde_json::json!({ "user_markdown": md }));
         }
         serde_json::json!({
@@ -679,20 +565,15 @@ pub fn cmd_hook(
         })
     } else {
         let mut root = serde_json::Map::new();
-        root.insert(
-            "hookSpecificOutput".into(),
-            serde_json::json!({
-                "hookEventName": "UserPromptSubmit",
+        if !ctx.is_empty() {
+            let name = if event == "BeforeAgent" { "BeforeAgent" } else { "UserPromptSubmit" };
+            root.insert("hookSpecificOutput".into(), serde_json::json!({
+                "hookEventName": name,
                 "additionalContext": ctx,
-            }),
-        );
-        if dmode > 0 && !badge_line.is_empty() {
-            let sys = if dmode == 2 && !exp_sys.is_empty() {
-                exp_sys
-            } else {
-                badge_line
-            };
-            root.insert("systemMessage".into(), sys.into());
+            }));
+        }
+        if dmode > 0 && !notice.is_empty() {
+            root.insert("systemMessage".into(), notice.into());
         }
         serde_json::Value::Object(root)
     };

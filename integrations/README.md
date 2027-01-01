@@ -2,18 +2,25 @@
 
 Drop-in, MIT-licensed, zero-dependency integrations so **Claude Code**, **OpenCode**, **Codex**, **Gemini / Antigravity**, **T3 Code**, **Cursor**, and **Windsurf** all share one local `.engram` memory cartridge automatically.
 
-- **Visible by default:** Whenever DotEngram recalls, saves, updates, or forgets a memory, a subtle 1-line status footer (`● DotEngram · recalled 1 memory (2.97 ms, 24 tok)` / `updated 1 memory (key v1 → v2)` / `forgot 1 memory`) appears on screen. Set `ENGRAM_DISPLAY=none` for silent mode or `ENGRAM_DISPLAY=expanded` to preview exact items (default: `compact`). Off-topic turns inject 0 tokens and show nothing.
+## Memory activity
+
+The engine sends status separately from model context. A recall confirms retrieval, not whether the model used a rule. The token estimate covers recalled text. Clients control placement and may hide notices, especially in headless mode.
+
+- Claude Code, Codex and Gemini CLI receive a native `systemMessage`. The legacy PreInvocation protocol uses `metadata.user_markdown`.
+- OpenCode v2 displays an inline transcript indicator (`◈ DotEngram · recalled ...`) for recalled memories and a session-scoped toast for save-only turns.
+- MCP tools return activity in `_meta["dotengram.com/activity"]` alongside the ordinary tool result. Clients can render this metadata or ignore it. Automatic retrieval does not require an extra tool call.
+
+Use `ENGRAM_DISPLAY=compact` (default), `expanded` (show recalled/saved memory text), or `none` (no notices). `ENGRAM_VISIBILITY` takes precedence. These settings never change the memory text passed to the model.
+
+For an optional local event stream, set `ENGRAM_ACTIVITY_LOG` to a writable file path before starting the client. The parent directory must exist. One JSON line records each `memory.recalled`, `memory.saved`, `memory.updated` or `memory.forgotten` event. Logging is independent of display mode and off by default. Records omit prompts and memory bodies but can include sensitive keys. Protect and rotate the file locally. Forgetting a key does not erase historical log entries.
 
 ---
 
 ## Automatic Hook Integrations (Zero Clicks)
 
-- **OpenCode (`integrations/harnesses/opencode/dotengram.js`):**
-  - Copy `dotengram.js` into `~/.config/opencode/plugins/` (global) or `.opencode/plugins/` (per repo).
-  - Works immediately on every prompt — zero tool calls, automatic cartridge discovery (`.engram/project.engram` and `~/.engram/me.engram`).
-- **Gemini / Antigravity / T3 Code (`integrations/harnesses/gemini-antigravity/hooks.json`):**
-  - Copy `hooks.json` to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (per repo). Runs `engram hook` directly (~4 ms, zero Python).
-  - Fires automatically before every turn across both Gemini CLI and T3 Code.
+- **OpenCode v2** — Copy the contents of `integrations/harnesses/opencode/`, including `package.json`, to `~/.config/opencode/plugins/dotengram/`. Remove the old standalone `plugins/dotengram.js` to avoid duplicate hooks. Restart OpenCode.
+- **Gemini CLI** — Merge `integrations/harnesses/gemini-cli/settings.json` into `~/.gemini/settings.json`. This uses the BeforeAgent event.
+- **PreInvocation clients** — Use `integrations/harnesses/gemini-antigravity/hooks.json` with clients that load `~/.gemini/config/hooks.json`.
 - **OpenAI Codex CLI (`integrations/harnesses/codex/hooks.json`):**
   - Copy `hooks.json` to `~/.codex/hooks.json`. Runs `engram hook` directly (~4 ms, zero Python).
   - **One-time safe approval:** Open `codex`, run `/hooks` once to approve your `~/.codex/hooks.json`, and exit. After that, Codex auto-fires DotEngram in normal safe mode (including inside T3 Code Codex threads).

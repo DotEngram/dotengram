@@ -1865,6 +1865,7 @@ pub fn cmd_enrich(
 
     let ms = now_ms() - t0;
     let out_blocks: Vec<&str> = if br.blocked { Vec::new() } else { blk_refs };
+    crate::activity::log_search(&out_blocks, ms);
     let mut obj = serde_json::json!({
         "cmd": "enrich",
         "mode": mode,
@@ -2117,6 +2118,9 @@ pub fn cmd_enrich_adaptive(
             .collect()
     };
 
+    if !br.blocked {
+        crate::activity::log_search(&txts, now_ms() - t0);
+    }
     let mut obj = serde_json::json!({
         "cmd": "enrich",
         "mode": hres.mode_name,
@@ -2239,6 +2243,9 @@ pub fn cmd_enrich_rbac(
     }
     let refs: Vec<&str> = out_blocks.iter().map(|s| s.as_str()).collect();
     let br = sanitize_bundle(&refs);
+    if !br.blocked {
+        crate::activity::log_search(&refs, now_ms() - t0);
+    }
     let _ = wi_enabled;
     println!(
         "{}",
@@ -2315,6 +2322,9 @@ pub fn cmd_enrich_federated(
     }
     let refs: Vec<&str> = blocks.iter().map(|s| s.as_str()).collect();
     let br = sanitize_bundle(&refs);
+    if !br.blocked {
+        crate::activity::log_search(&refs, now_ms() - t0);
+    }
     println!(
         "{}",
         serde_json::json!({

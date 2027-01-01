@@ -468,10 +468,10 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool) -> i32 {
         },
         "cursor": {
             "mcpServers": {
-                "engram": {"command": "engram", "args": ["mcp", ".engram/blocks.jsonl", ".engram/project.engram"]}
+                "engram": {"command": "engram", "args": ["mcp"]}
             }
         },
-        "t3_mcp": {"command": "engram", "args": ["mcp", ".engram/blocks.jsonl", ".engram/project.engram"]}
+        "t3_mcp": {"command": "engram", "args": ["mcp"]}
     });
     let hooks_str = serde_json::to_string_pretty(&hooks_body).unwrap() + "\n";
 
@@ -482,6 +482,7 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool) -> i32 {
             || save_jsonl_blocks(&jpath, &arr).is_err()
             || compile_jsonl_internal(&jpath, &cpath, None, None, 0, true).is_err()
             || write_atomic_durable(&hpath, hooks_str.as_bytes()).is_err()
+            || crate::discovery::mount(root_dir, &cpath, Some(&jpath)).is_err()
         {
             ok = false;
         } else {
@@ -1130,6 +1131,8 @@ pub fn cmd_remember(
             new_ver, superseded, conflict_cnt
         );
         audit_auto_log(&target_jsonl, "remember", &clean_k, &det);
+        let action = if new_ver > 1 { "updated" } else { "saved" };
+        crate::activity::log(&crate::activity::mutation(action, &clean_k));
         if routed_personal {
             if let Some(mc) = personal_cart {
                 let _ = compile_jsonl_internal(&target_jsonl, &mc, None, None, 0, true);
@@ -1203,6 +1206,7 @@ pub fn cmd_forget_by_key(jsonl_path: &Path, cart_opt: Option<&Path>, target_key:
         }
     }
     audit_auto_log(jsonl_path, "forget_key", target_key, "gdpr_shred=true");
+    crate::activity::log(&crate::activity::mutation("forgotten", target_key));
     println!(
         "{}",
         serde_json::json!({

@@ -8,7 +8,7 @@ use crate::cartridge::{
 };
 use crate::egb::BertModel;
 use crate::model_mgr::{
-    find_default_model_path, format_preview_line, get_display_mode, ENGRAM_VERSION_STR,
+    find_default_model_path, get_display_mode, ENGRAM_VERSION_STR,
 };
 use crate::norm::MAX_PROMPT_BYTES;
 use crate::ops::{resume_slot_internal, save_slot_internal};
@@ -107,18 +107,25 @@ fn emit_tool_error(id: &serde_json::Value, msg: &str) {
 }
 
 fn emit_tool_ok(id: &serde_json::Value, text: &str) {
-    let out = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": {
-            "content": [{ "type": "text", "text": text }]
-        }
+    emit_result(id, text, None);
+}
+
+fn emit_result(id: &serde_json::Value, text: &str, event: Option<serde_json::Value>) {
+    let mut out = serde_json::json!({
+        "jsonrpc": "2.0", "id": id,
+        "result": { "content": [{ "type": "text", "text": text }] }
     });
+    if let Some(activity) = event {
+        crate::activity::log(&activity);
+        if get_display_mode() > 0 {
+            out["result"]["_meta"] = serde_json::json!({"dotengram.com/activity":activity});
+        }
+    }
     println!("{}", out);
     let _ = io::stdout().flush();
 }
 
-pub fn cmd_mcp_stdio(jsonl_path: &Path, cart_path: Option<&Path>, model_opt: Option<&Path>) -> i32 {
+pub fn cmd_mcp_stdio(jsonl_path: Option<&Path>, cart_path: Option<&Path>, model_opt: Option<&Path>) -> i32 {
     let effective_model = model_opt
         .map(|p| p.to_path_buf())
         .or_else(find_default_model_path);
@@ -384,6 +391,22 @@ pub fn cmd_mcp_stdio(jsonl_path: &Path, cart_path: Option<&Path>, model_opt: Opt
                     }
                 };
 
+                let paths;
+                let (jsonl_path,cart_path) = if let Some(src)=jsonl_path {
+                    (src,cart_path)
+                } else {
+                    let result = crate::discovery::resolve(Path::new("."),None).and_then(|loc| {
+                        if tname=="engram_enrich" || tname=="engram_resume" {
+                            Ok((loc.source.unwrap_or_default(),loc.cart))
+                        } else if tname=="engram_forget" && loc.kind=="personal" {
+                            Ok((loc.source.unwrap(),loc.cart))
+                        } else {loc.writable()}
+                    });
+                    match result {
+                        Ok(pair) => {paths=pair; (paths.0.as_path(),Some(paths.1.as_path()))}
+                        Err(e) => {emit_tool_error(&id_val,&e.to_string());continue;}
+                    }
+                };
                 match tname {
                     "engram_remember" => handle_remember(
                         &id_val,
@@ -431,7 +454,6 @@ fn handle_remember(
     cart_path: Option<&Path>,
     model_opt: Option<&Path>,
 ) {
-    let t_req = now_ms();
     // Fail-closed metadata validation BEFORE any disk mutation
     let sc_opt = match extract_opt_str(args, "scope_tags", 256) {
         Ok(v) => v,
@@ -576,38 +598,9 @@ fn handle_remember(
         }
     }
 
-    let w_ms = now_ms() - t_req;
-    let dmode = get_display_mode();
-    let mut resp = format!("Saved key={} v{} (0% stale)", clean_k, mv + 1);
-    if dmode > 0 {
-        let bdg = if mv > 0 {
-            format!(
-                "\u{25CF} DotEngram \u{00B7} updated 1 memory ({} v{} \u{2192} v{}) ({:.2} ms)",
-                clean_k,
-                mv,
-                mv + 1,
-                w_ms
-            )
-        } else {
-            format!(
-                "\u{25CF} DotEngram \u{00B7} saved 1 memory ({}) ({:.2} ms)",
-                clean_k, w_ms
-            )
-        };
-        if dmode == 1 {
-            resp.push_str(&format!(
-                "\n[Visibility: End your final reply with a blank line followed by this exact muted status line: `*{}*`]",
-                bdg
-            ));
-        } else {
-            let prev = format_preview_line(&clean, 80);
-            resp.push_str(&format!(
-                "\n[Visibility: End your final reply with a blank line followed by this exact muted status block:\n*{}*\n*  \u{00B7} `{}`: {}*]",
-                bdg, clean_k, prev
-            ));
-        }
-    }
-    emit_tool_ok(id, &resp);
+    let action = if mv > 0 { "updated" } else { "saved" };
+    emit_result(id, &format!("Saved key={} v{}", clean_k, mv + 1),
+        Some(crate::activity::mutation(action, &clean_k)));
 }
 
 fn handle_enrich(
@@ -616,6 +609,7 @@ fn handle_enrich(
     cart_path: Option<&Path>,
     bm: Option<&BertModel>,
 ) {
+    let t_req = now_ms();
     let prompt = match extract_opt_str(args, "prompt", MAX_PROMPT_BYTES) {
         Ok(Some(p)) if !p.is_empty() => p,
         _ => {
@@ -665,11 +659,13 @@ fn handle_enrich(
                 return;
             }
         };
+    let mut keys = Vec::new();
     let mut snips = Vec::new();
     for &sid in &hres.ids[..hres.n.min(3)] {
         if sid >= 0 && (sid as usize) < cart.n_slots() {
             let tp = cart.slot_text(sid as usize);
             if !tp.is_empty() {
+                keys.push(cart.slot_sym(sid as usize));
                 snips.push(tp);
             }
         }
@@ -685,7 +681,11 @@ fn handle_enrich(
         }
     }
     let joined = snips.join("\n");
-    emit_tool_ok(id, &joined);
+    let event = (!snips.is_empty()).then(|| {
+        let tokens = snips.iter().map(|s| crate::retrieval::est_tokens(s)).sum();
+        crate::activity::recalled(&keys, tokens, now_ms() - t_req)
+    });
+    emit_result(id, &joined, event);
 }
 
 fn handle_forget(
@@ -695,7 +695,6 @@ fn handle_forget(
     cart_path: Option<&Path>,
     model_opt: Option<&Path>,
 ) {
-    let t_req = now_ms();
     if args.contains_key("key") {
         let fkey = match extract_opt_str(args, "key", 128) {
             Ok(Some(k)) if !k.is_empty() && is_safe_key_or_slot(k) => k,
@@ -732,27 +731,8 @@ fn handle_forget(
         }
         audit_auto_log(jsonl_path, "forget_key", fkey, "mcp_gdpr_shred=true");
 
-        let w_ms = now_ms() - t_req;
-        let dmode = get_display_mode();
-        let mut resp = format!("Forgot key={} ({} version(s) shredded)", fkey, scrubbed);
-        if dmode > 0 {
-            let bdg = format!(
-                "\u{25CF} DotEngram \u{00B7} forgot 1 memory ({}) ({:.2} ms)",
-                fkey, w_ms
-            );
-            if dmode == 1 {
-                resp.push_str(&format!(
-                    "\n[Visibility: End your final reply with a blank line followed by this exact muted status line: `*{}*`]",
-                    bdg
-                ));
-            } else {
-                resp.push_str(&format!(
-                    "\n[Visibility: End your final reply with a blank line followed by this exact muted status block:\n*{}*\n*  \u{00B7} shredded key `{}` ({} version(s))*]",
-                    bdg, fkey, scrubbed
-                ));
-            }
-        }
-        emit_tool_ok(id, &resp);
+        emit_result(id, &format!("Forgot key={} ({} version(s) shredded)", fkey, scrubbed),
+            Some(crate::activity::mutation("forgotten", fkey)));
         return;
     }
 
@@ -772,39 +752,8 @@ fn handle_forget(
     };
     match forget_slot_inplace(cp, sid as u32) {
         Ok(res) => {
-            let w_ms = now_ms() - t_req;
-            let dmode = get_display_mode();
-            let mut resp = format!("Shredded slot {} (ok=1)", sid);
-            if dmode > 0 {
-                let bdg = if !res.forgot_key.is_empty() {
-                    format!(
-                        "\u{25CF} DotEngram \u{00B7} forgot 1 memory ({}) ({:.2} ms)",
-                        res.forgot_key, w_ms
-                    )
-                } else {
-                    format!(
-                        "\u{25CF} DotEngram \u{00B7} forgot 1 memory (slot {}) ({:.2} ms)",
-                        sid, w_ms
-                    )
-                };
-                if dmode == 1 {
-                    resp.push_str(&format!(
-                        "\n[Visibility: End your final reply with a blank line followed by this exact muted status line: `*{}*`]",
-                        bdg
-                    ));
-                } else {
-                    let det = if !res.forgot_key.is_empty() {
-                        format!("shredded slot {} (`{}`)", sid, res.forgot_key)
-                    } else {
-                        format!("shredded slot {}", sid)
-                    };
-                    resp.push_str(&format!(
-                        "\n[Visibility: End your final reply with a blank line followed by this exact muted status block:\n*{}*\n*  \u{00B7} {}*]",
-                        bdg, det
-                    ));
-                }
-            }
-            emit_tool_ok(id, &resp);
+            emit_result(id, &format!("Shredded slot {} (ok=1)", sid),
+                Some(crate::activity::mutation("forgotten", &res.forgot_key)));
         }
         Err(_) => {
             emit_tool_error(id, "Forget failed (slot out of range or read-only)");

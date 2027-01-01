@@ -182,6 +182,7 @@ fn test_mcp_fail_closed_validation_and_roundtrip() {
     ];
 
     let mut child = Command::new(bin_path())
+        .env("ENGRAM_VISIBILITY", "expanded")
         .args(["mcp", jsonl.to_str().unwrap(), cart.to_str().unwrap()])
         .env("ENGRAM_NO_MODEL", "1")
         .stdin(Stdio::piped())
@@ -212,6 +213,14 @@ fn test_mcp_fail_closed_validation_and_roundtrip() {
             idx + 1,
             lines[idx]
         );
+    }
+    assert!(!stdout.contains("[Visibility:"));
+    for (index, action) in [(6, "saved"), (8, "recalled"), (9, "forgotten")] {
+        let result = &lines[index]["result"];
+        let event = &result["_meta"]["dotengram.com/activity"];
+        assert_eq!(event["event"], format!("memory.{action}"));
+        assert_eq!(event["keys"][0], "retry_budget");
+        assert!(!result["content"].to_string().contains("● DotEngram"));
     }
     // ID 7 succeeded
     assert!(lines[6]["result"]["isError"].is_null());
@@ -313,6 +322,49 @@ fn test_hook_unbounded_stdin_preinvocation_and_visibility() {
     assert!(v3.get("systemMessage").is_none());
     let ctx3 = v3["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
     assert!(!ctx3.contains("[Visibility:"));
+    let pre: serde_json::Value = serde_json::from_str(&s2).unwrap();
+    let msg = &pre["injectSteps"][0]["systemMessage"];
+    assert_eq!(msg["systemMessage"], ctx3);
+    assert!(msg["metadata"]["user_markdown"].as_str().unwrap().contains("recalled 1 memory"));
+    for event in ["UserPromptSubmit", "BeforeAgent"] {
+        for mode in ["compact", "expanded"] {
+            let mut child = Command::new(bin_path())
+                .args(["hook", "--cart", cart.to_str().unwrap()])
+                .env("ENGRAM_NO_MODEL", "1")
+                .env("ENGRAM_VISIBILITY", mode)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut input = payload_ups.clone();
+            input["hook_event_name"] = event.into();
+            writeln!(child.stdin.take().unwrap(), "{input}").unwrap();
+            let out = child.wait_with_output().unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(v["hookSpecificOutput"]["additionalContext"], ctx3);
+            assert_eq!(v["hookSpecificOutput"]["hookEventName"], event);
+            let notice = v["systemMessage"].as_str().unwrap();
+            assert!(notice.contains("recalled 1 memory"));
+            assert_eq!(notice.contains("database migrations"), mode == "expanded");
+            assert!(!notice.contains("deploy_rule"));
+            assert!(!notice.contains(" tok)"));
+        }
+    }
+
+    // Default display mode is compact (no body, no ID, no token size).
+    let mut c_def = Command::new(bin_path())
+        .args(["hook", "--cart", cart.to_str().unwrap()])
+        .env("ENGRAM_NO_MODEL", "1")
+        .env_remove("ENGRAM_VISIBILITY")
+        .env_remove("ENGRAM_DISPLAY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(c_def.stdin.take().unwrap(), "{payload_ups}").unwrap();
+    let v_def: serde_json::Value = serde_json::from_slice(&c_def.wait_with_output().unwrap().stdout).unwrap();
+    let def_notice = v_def["systemMessage"].as_str().unwrap();
+    assert!(def_notice.contains("recalled 1 memory"));
+    assert!(!def_notice.contains("database migrations"));
+    assert!(!def_notice.contains("deploy_rule"));
+    assert!(!def_notice.contains(" tok)"));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -564,4 +616,101 @@ fn test_docbin_docx_pdf_ipynb_real_extraction_and_security() {
     assert!(fs::read_to_string(&chunk_j).unwrap().contains("3.85x EBITDA"));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn activity_log_is_out_of_band_and_only_records_successes() {
+    let dir = temp_dir("activity");
+    let log = dir.join("events.jsonl");
+    let run = |args: &[&str]| {
+        Command::new(bin_path())
+            .current_dir(&dir)
+            .args(args)
+            .env("HOME", &dir)
+            .env("ENGRAM_ACTIVITY_LOG", &log)
+            .env("ENGRAM_NO_MODEL", "1")
+            .output()
+            .unwrap()
+    };
+    for text in ["Use Node 18 for this project.", "Use Node 22 for this project."] {
+        let out = run(&["remember", "rules.jsonl", "--key", "runtime.node", "--text", text, "--cart", "rules.engram"]);
+        assert!(out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("memory.saved"));
+    }
+    assert!(run(&["enrich", "rules.engram", "Which Node version should I use for this project?"]).status.success());
+    assert!(!run(&["forget", "rules.jsonl", "--key", "missing"]).status.success());
+    assert!(run(&["forget", "rules.jsonl", "--key", "runtime.node"]).status.success());
+    let raw = fs::read_to_string(log).unwrap();
+    assert!(!raw.contains("this project"));
+    let events: Vec<String> = raw.lines().map(|line| {
+        let e: serde_json::Value = serde_json::from_str(line).unwrap();
+        e["event"].as_str().unwrap().to_owned()
+    }).collect();
+    assert_eq!(events, ["memory.saved", "memory.updated", "memory.recalled", "memory.forgotten"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn installer_ships_the_tested_opencode_plugin() {
+    let installer = include_str!("../install.sh");
+    let js = include_str!("../integrations/harnesses/opencode/dotengram.js");
+    let package = include_str!("../integrations/harnesses/opencode/package.json");
+    assert!(installer.contains(js));
+    assert!(installer.contains(package.trim()));
+    assert!(!installer.contains("end your final reply"));
+}
+
+#[test]
+fn discovery_mount_trust_and_first_save() {
+    let dir = temp_dir("discovery");
+    let repo = dir.join("repo");
+    let sub = repo.join("src");
+    let nested = sub.join("nested");
+    for d in [repo.join(".git"), nested.join(".git"), repo.join(".engram")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let run = |cwd: &Path, args: &[&str], input: &str| {
+        let mut child = Command::new(bin_path()).args(args).current_dir(cwd)
+            .env("HOME", &dir).env("USERPROFILE", &dir)
+            .env_remove("ENGRAM_CARTRIDGE").env("ENGRAM_NO_MODEL", "1")
+            .env("ENGRAM_AUTO_SAVE", "1").env("ENGRAM_VISIBILITY","compact")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let doctor = |cwd:&Path| -> serde_json::Value {
+        serde_json::from_str(&run(cwd,&["doctor","--json"],"")).unwrap()
+    };
+    run(&repo,&["init-personal"],"");
+    assert_eq!(doctor(&sub)["selection"],"personal");
+    let prompt = r#"{"prompt":"Install the dependencies with pnpm."}"#;
+    let save = r#"{"prompt":"Remember that we use pnpm to install dependencies in this project, never npm."}"#;
+    assert!(run(&sub,&["hook"],save).contains("saved 1 memory"));
+    let report=doctor(&repo);
+    assert_eq!(report["selection"],"project");
+    assert_eq!(report["retrieval"],"ok");
+    let cart=Path::new(report["cartridge"].as_str().unwrap());
+    assert!(run(&repo,&["hook"],prompt).contains("never npm"));
+    assert!(!run(&nested,&["hook"],prompt).contains("never npm"));
+    let checkout=nested.join(".engram/project.engram");
+    fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+    fs::copy(cart,&checkout).unwrap();
+    assert!(doctor(&nested)["candidate"].is_string());
+    assert!(!run(&nested,&["hook"],prompt).contains("never npm"));
+    run(&nested,&["mount",".engram/project.engram"],"");
+    assert_eq!(doctor(&nested)["selection"],"mounted");
+    assert!(run(&nested,&["hook"],prompt).contains("never npm"));
+    let rpc = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"engram_enrich","arguments":{"prompt":"Install the dependencies with pnpm."}}}
+"#;
+    assert!(run(&nested,&["mcp"],rpc).contains("never npm"));
+    assert!(!run(&nested,&["hook"],save).contains("saved 1 memory"));
+    assert!(!nested.join(".engram/blocks.jsonl").exists());
+    assert!(run(&repo,&["remember","--key","cli_rule","--text","Always run cargo test before commit."],"").contains("cli_rule"));
+    let blocks_raw = fs::read_to_string(cart.with_file_name("blocks.jsonl")).unwrap();
+    let last_block: serde_json::Value = serde_json::from_str(blocks_raw.lines().last().unwrap()).unwrap();
+    assert_eq!(last_block["char_len"], 36);
+    assert!(run(&repo,&["hook"],r#"{"prompt":"Should I run cargo test before commit?"}"#).contains("Always run cargo test"));
+    assert!(run(&repo,&["forget","--key","cli_rule"],"").contains("\"ok\":true"));
+    assert!(!run(&repo,&["hook"],r#"{"prompt":"Should I run cargo test before commit?"}"#).contains("Always run cargo test"));
+    fs::remove_dir_all(dir).unwrap();
 }

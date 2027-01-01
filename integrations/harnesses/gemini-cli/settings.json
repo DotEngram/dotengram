@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "BeforeAgent": [
+      {
+        "hooks": [
+          { "type": "command", "command": "engram hook", "timeout": 5000 }
+        ]
+      }
+    ]
+  }
+}
