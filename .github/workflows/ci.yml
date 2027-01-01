@@ -100,7 +100,7 @@ jobs:
         run: sh benchmarks/reproduce.sh
       - name: Python Zero-Dep SDK + Polyglot integrations/ Smoke Test
         run: |
-          python3 -c 'import sys, tempfile, pathlib; sys.path.insert(0, "sdk/python"); from dotengram import Engram; d=tempfile.TemporaryDirectory(); m=Engram(pathlib.Path(d.name)/"p.engram", binary="./dotengram"); m.remember("k","v1 limit 10"); m.remember("k","v2 limit 99"); res=m.retrieve("limit?"); assert "99" in res["blocks"][0]; out=m.enrich("limit?"); assert "99" in out and "10" not in out; m.close(); d.cleanup(); print("SDK_PY_OK")'
+          python3 -c 'import sys, tempfile, pathlib; sys.path.insert(0, "sdk/python"); from engram import Engram; d=tempfile.TemporaryDirectory(); m=Engram(pathlib.Path(d.name)/"p.engram", binary="./dotengram"); m.remember("k","v1 limit 10"); m.remember("k","v2 limit 99"); res=m.retrieve("limit?"); assert "99" in res["blocks"][0]; out=m.enrich("limit?"); assert "99" in out and "10" not in out; m.close(); d.cleanup(); print("SDK_PY_OK")'
           python3 -m py_compile integrations/python/engram_sdk.py
           bash -n integrations/harnesses/git-hooks/post-commit
           python3 -c 'import sys, tempfile, pathlib; sys.path.insert(0, "integrations/python"); from engram_sdk import EngramCLI, EngramCartridge; d=tempfile.TemporaryDirectory(); p=pathlib.Path(d.name); cli=EngramCLI("./dotengram"); jl=p/"b.jsonl"; c=p/"b.engram"; assert cli.remember(jl,"k","v2 limit 99")["ok"]; assert cli.compile(jl,c)["ok"]; h=EngramCartridge.open(c, binary="./dotengram"); r=h.enrich("limit?"); assert r["count"]>=1 and "99" in r["blocks"][0]; h.close(); d.cleanup(); print("INTEGRATIONS_PY_OK")'
