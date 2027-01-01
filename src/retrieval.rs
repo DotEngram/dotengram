@@ -1183,6 +1183,7 @@ pub fn cart_egb_hybrid_search_ex(
 
         let mut cos_sum = 0.0f64;
         let mut cos_sum2 = 0.0f64;
+        let mut max_cos = -1.0f32;
         let mut n_elig = 0u32;
         let mut top_ids = [-1i32; 8];
         let mut top_sc = [0.0f32; 8];
@@ -1198,6 +1199,9 @@ pub fn cart_egb_hybrid_search_ex(
             let cos_s = cart.slot_kvec_dot(j, &q_emb);
             if !cos_s.is_finite() {
                 continue;
+            }
+            if cos_s > max_cos {
+                max_cos = cos_s;
             }
             cos_sum += cos_s as f64;
             cos_sum2 += (cos_s as f64) * (cos_s as f64);
@@ -1340,7 +1344,24 @@ pub fn cart_egb_hybrid_search_ex(
                     && z0 >= 3.20
                     && gap_z >= 0.90;
 
-                if !lex_grounded {
+                // Homogeneous single-project cartridges (32..1000 slots) have an elevated
+                // background cosine mean `mu` on in-domain queries (and `map_mod_*` blocks
+                // create a low-cosine tail that inflates `sd`), compressing `exc0 = c0 - mu`
+                // and `z0` below needle-in-a-haystack extreme-value floors. Allow recall when
+                // BOTH peak cosine and `mu` sit cleanly above the off-topic envelope AND the
+                // hit still stands out clearly above the elevated project mean.
+                let c_peak = if top_ehcnt >= 1 { c0.max(max_cos) } else { c0 };
+                let exc_peak = c_peak - mu;
+                let z_peak = exc_peak / sd;
+                let coherent_project_hit = !is_long_haystack
+                    && n_elig < 1000
+                    && if is_egb2 {
+                        c_peak >= 0.590 && mu >= 0.440 && exc_peak >= 0.105 && z_peak >= 1.65
+                    } else {
+                        c_peak >= 0.465 && mu >= 0.310 && exc_peak >= 0.115 && z_peak >= 1.65
+                    };
+
+                if !lex_grounded && !coherent_project_hit {
                     let small_c_floor = if is_egb2 { 0.680 } else { 0.580 };
                     let mid_c_floor = if is_egb2 { 0.640 } else { 0.550 };
                     let large_c_floor = if is_egb2 { 0.620 } else { 0.525 };

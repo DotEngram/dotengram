@@ -197,6 +197,73 @@ fn is_amendment_text(s: &str) -> bool {
         || low.contains("replaces:")
 }
 
+fn is_md_hr(trimmed: &str) -> bool {
+    let mut marker: Option<char> = None;
+    let mut count = 0usize;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_whitespace() {
+            continue;
+        }
+        if matches!(ch, '-' | '*' | '_') {
+            match marker {
+                None => marker = Some(ch),
+                Some(m) if m == ch => {}
+                Some(_) => return false,
+            }
+            count += 1;
+        } else {
+            return false;
+        }
+    }
+    count >= 3
+}
+
+fn is_md_table_sep(trimmed: &str) -> bool {
+    trimmed.contains('|')
+        && trimmed.contains('-')
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
+fn is_md_fence_delim(trimmed: &str) -> Option<char> {
+    if trimmed.starts_with("```") {
+        Some('`')
+    } else if trimmed.starts_with("~~~") {
+        Some('~')
+    } else {
+        None
+    }
+}
+
+fn parse_md_heading(trimmed: &str) -> Option<&str> {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = &trimmed[hashes..];
+    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    Some(rest.trim().trim_end_matches('#').trim())
+}
+
+fn strip_md_list_marker(trimmed: &str) -> Option<&str> {
+    for pfx in ["- ", "* ", "+ "] {
+        if let Some(rest) = trimmed.strip_prefix(pfx) {
+            return Some(rest.trim());
+        }
+    }
+    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if (1..=3).contains(&digits) {
+        let rest = &trimmed[digits..];
+        if let Some(after) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+            return Some(after.trim());
+        }
+    }
+    None
+}
+
 pub fn import_markdown_or_text_file(
     path: &Path,
     rel_src: &str,
@@ -324,51 +391,20 @@ pub fn import_markdown_or_text_file(
         return (out, rejected);
     }
 
-    for line in &lines[body_start..] {
-        let mut trimmed = line.trim().to_string();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if ext == "html" || ext == "htm" {
-            trimmed = strip_html_tags(&trimmed);
-            if trimmed.is_empty() {
-                continue;
-            }
-        } else if ext == "tex" {
-            if trimmed.starts_with("\\documentclass")
-                || trimmed.starts_with("\\begin{")
-                || trimmed.starts_with("\\end{")
-                || trimmed.starts_with("\\usepackage")
-            {
-                continue;
-            }
-            if let Some(rest) = trimmed.strip_prefix("\\section{") {
-                cur_heading = rest.trim_end_matches('}').trim().to_string();
-                continue;
-            }
-            if let Some(rest) = trimmed.strip_prefix("\\item") {
-                trimmed = rest.trim().to_string();
-            }
-        } else if let Some(h) = trimmed.strip_prefix('#') {
-            cur_heading = h.trim_start_matches('#').trim().to_string();
-            continue;
-        }
-        let body = trimmed
-            .trim_start_matches("- ")
-            .trim_start_matches("* ")
-            .trim();
+    let mut emit_block = |body_raw: &str, heading: &str| {
+        let body = body_raw.trim();
         if body.len() < 12 {
-            continue;
+            return;
         }
-        let full = if cur_heading.is_empty() {
+        let full = if heading.is_empty() {
             body.to_string()
         } else {
-            format!("[{}] {}", cur_heading, body)
+            format!("[{}] {}", heading, body)
         };
         let (sr, clean) = sanitize_text(&full);
         if sr.blocked || clean.is_empty() {
             rejected += 1;
-            continue;
+            return;
         }
         idx += 1;
         let cues = detect_prose_cues(&clean);
@@ -404,7 +440,234 @@ pub fn import_markdown_or_text_file(
             version: 1,
             ..Default::default()
         });
+    };
+
+    // HTML format handling (tag-stripped per physical line)
+    if ext == "html" || ext == "htm" {
+        for line in &lines[body_start..] {
+            let trimmed = strip_html_tags(line.trim());
+            if !trimmed.is_empty() {
+                emit_block(&trimmed, &cur_heading);
+            }
+        }
+        return (out, rejected);
     }
+
+    // LaTeX format handling (joins wrapped lines within paragraphs / \item blocks)
+    if ext == "tex" {
+        const MAX_LOGICAL_CHARS: usize = 1200;
+        let mut buf = String::new();
+        for line in &lines[body_start..] {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('%') {
+                if !buf.is_empty() {
+                    emit_block(&buf, &cur_heading);
+                    buf.clear();
+                }
+                continue;
+            }
+            if trimmed.starts_with("\\documentclass")
+                || trimmed.starts_with("\\begin{")
+                || trimmed.starts_with("\\end{")
+                || trimmed.starts_with("\\usepackage")
+            {
+                if !buf.is_empty() {
+                    emit_block(&buf, &cur_heading);
+                    buf.clear();
+                }
+                continue;
+            }
+            if let Some(rest) = trimmed
+                .strip_prefix("\\section{")
+                .or_else(|| trimmed.strip_prefix("\\subsection{"))
+                .or_else(|| trimmed.strip_prefix("\\subsubsection{"))
+            {
+                if !buf.is_empty() {
+                    emit_block(&buf, &cur_heading);
+                    buf.clear();
+                }
+                cur_heading = rest.trim_end_matches('}').trim().to_string();
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("\\item") {
+                if !buf.is_empty() {
+                    emit_block(&buf, &cur_heading);
+                    buf.clear();
+                }
+                let item_body = rest.trim();
+                if !item_body.is_empty() {
+                    buf.push_str(item_body);
+                }
+                continue;
+            }
+            if !buf.is_empty() && buf.len() + trimmed.len() + 1 > MAX_LOGICAL_CHARS {
+                emit_block(&buf, &cur_heading);
+                buf.clear();
+            }
+            if !buf.is_empty() {
+                buf.push(' ');
+            }
+            buf.push_str(trimmed);
+        }
+        if !buf.is_empty() {
+            emit_block(&buf, &cur_heading);
+        }
+        return (out, rejected);
+    }
+
+    // Markdown & plain text: join hard-wrapped continuation lines into logical
+    // paragraphs, list items, table rows, blockquotes, and fenced code blocks.
+    const MAX_LOGICAL_CHARS: usize = 1200;
+    let mut buf = String::new();
+    let mut buf_is_list = false;
+    let mut parent_label: Option<String> = None;
+    let mut in_fence: Option<char> = None;
+    let mut fence_lines: Vec<String> = Vec::new();
+    let mut fence_chars = 0usize;
+
+    let flush_buf = |buf: &mut String,
+                     buf_is_list: &mut bool,
+                     cur_heading: &str,
+                     emit: &mut dyn FnMut(&str, &str)| {
+        if !buf.is_empty() {
+            emit(buf, cur_heading);
+            buf.clear();
+        }
+        *buf_is_list = false;
+    };
+
+    for line in &lines[body_start..] {
+        let trimmed = line.trim();
+        let is_indented = line.starts_with(' ') || line.starts_with('\t');
+
+        if let Some(fc) = in_fence {
+            let closes = trimmed.len() >= 3 && trimmed.chars().take(3).all(|c| c == fc);
+            if closes {
+                in_fence = None;
+                let joined = fence_lines.join("; ");
+                fence_lines.clear();
+                fence_chars = 0;
+                if !joined.is_empty() {
+                    if !buf.is_empty() && buf.len() <= 160 && buf.ends_with(':') {
+                        buf.push(' ');
+                        buf.push_str(&joined);
+                        flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+                    } else {
+                        flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+                        emit_block(&joined, &cur_heading);
+                    }
+                }
+            } else if !trimmed.is_empty() && fence_chars < MAX_LOGICAL_CHARS {
+                fence_chars += trimmed.len() + 2;
+                fence_lines.push(trimmed.to_string());
+            }
+            continue;
+        }
+
+        if let Some(fc) = is_md_fence_delim(trimmed) {
+            if !(buf.len() <= 160 && buf.ends_with(':')) {
+                flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+            }
+            in_fence = Some(fc);
+            fence_lines.clear();
+            fence_chars = 0;
+            continue;
+        }
+
+        if trimmed.is_empty() {
+            flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+            parent_label = None;
+            continue;
+        }
+
+        if is_md_hr(trimmed) {
+            flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+            parent_label = None;
+            continue;
+        }
+
+        if let Some(h) = parse_md_heading(trimmed) {
+            flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+            parent_label = None;
+            cur_heading = h.to_string();
+            continue;
+        }
+
+        if trimmed.starts_with('|') {
+            flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+            parent_label = None;
+            if !is_md_table_sep(trimmed) {
+                let row = trimmed
+                    .trim_matches('|')
+                    .split('|')
+                    .map(|c| c.trim())
+                    .filter(|c| !c.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                if !row.is_empty() {
+                    emit_block(&row, &cur_heading);
+                }
+            }
+            continue;
+        }
+
+        let (eff_line, from_quote) = if let Some(rest) = trimmed.strip_prefix('>') {
+            let bq = rest.trim_start();
+            if bq.is_empty() {
+                flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+                parent_label = None;
+                continue;
+            }
+            (bq, true)
+        } else {
+            (trimmed, false)
+        };
+
+        if let Some(item) = strip_md_list_marker(eff_line) {
+            if is_indented && !from_quote && buf_is_list && buf.len() <= 120 && buf.ends_with(':') {
+                parent_label = Some(buf.clone());
+                buf.clear();
+            } else {
+                flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+                if !is_indented || from_quote {
+                    parent_label = None;
+                }
+            }
+            if let Some(ref lbl) = parent_label {
+                if is_indented && !from_quote {
+                    buf.push_str(lbl);
+                    buf.push(' ');
+                }
+            }
+            buf.push_str(item);
+            buf_is_list = true;
+            continue;
+        }
+
+        if !is_indented && !from_quote {
+            parent_label = None;
+        }
+        if !buf.is_empty() && buf.len() + eff_line.len() + 1 > MAX_LOGICAL_CHARS {
+            flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+        }
+        if !buf.is_empty() {
+            buf.push(' ');
+        }
+        buf.push_str(eff_line);
+    }
+
+    if in_fence.is_some() && !fence_lines.is_empty() {
+        let joined = fence_lines.join("; ");
+        if !buf.is_empty() && buf.len() <= 160 && buf.ends_with(':') {
+            buf.push(' ');
+            buf.push_str(&joined);
+        } else {
+            flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+            emit_block(&joined, &cur_heading);
+        }
+    }
+    flush_buf(&mut buf, &mut buf_is_list, &cur_heading, &mut emit_block);
+
     (out, rejected)
 }
 
