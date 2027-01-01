@@ -143,7 +143,7 @@ jobs:
           echo orphan > _mac_ci/doc_ws/.dotengram/stale.tmp
           HOME="$MAC_HOME" ./dotengram doctor _mac_ci/doc_ws --json --fix | grep -Fq '"fixed_orphans":1'
           HOME="$MAC_HOME" ./dotengram doctor _mac_ci/doc_ws --json | grep -Fq '"healthy":true'
-          ./dotengram setup --dir _mac_ci/doc_ws --dry-run --json | grep -Fq '"dry_run":true'
+          HOME="$MAC_HOME" ./dotengram setup --dir _mac_ci/doc_ws --dry-run --json | grep -Fq '"dry_run":true'
           ./dotengram remember _mac_ci/doc_ws/.dotengram/blocks.jsonl _mac_ci/doc_ws/.dotengram/project.engram --key mac_u18 --text "Redis TTL is 300 seconds." | grep -Fq '"recompiled_cart":true'
           ./dotengram forget _mac_ci/doc_ws/.dotengram/blocks.jsonl _mac_ci/doc_ws/.dotengram/project.engram --key mac_u18 | grep -Fq '"recompiled_cart":true'
           rm -rf _mac_ci
