@@ -1,9 +1,9 @@
-"""Zero-Dependency Python SDK for `.engram` (Pure-Rust `engram` CLI).
+"""Zero-Dependency Python SDK for `.engram` (Pure-Rust `dotengram` CLI).
 
 Clean stdlib-only Python wrappers for `setup`, `remember`, `forget`, `compile`,
 `enrich`, `save`, `resume`, `map`, `doctor`, and `compact`.
 
-MIT License — zero third-party dependencies.
+Apache-2.0 License — zero third-party dependencies.
 """
 
 from __future__ import annotations
@@ -16,10 +16,10 @@ from typing import Any, Dict, List, Optional, Sequence
 
 
 class EngramCLI:
-    """Zero-dependency subprocess helpers for the pure-Rust `engram` binary."""
+    """Zero-dependency subprocess helpers for the pure-Rust `dotengram` binary."""
 
     def __init__(self, binary: Optional[str | Path] = None) -> None:
-        self.binary = str(binary) if binary else (shutil.which("engram") or "./engram")
+        self.binary = str(binary) if binary else (shutil.which("dotengram") or "./dotengram")
 
     def _run_json(self, args: Sequence[str], *, check: bool = True) -> Dict[str, Any]:
         p = subprocess.run([self.binary, *args], capture_output=True, text=True, check=check)

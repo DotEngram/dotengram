@@ -3,7 +3,7 @@
     "BeforeAgent": [
       {
         "hooks": [
-          { "type": "command", "command": "engram hook", "timeout": 5000 }
+          { "type": "command", "command": "dotengram hook", "timeout": 5000 }
         ]
       }
     ]

@@ -7,22 +7,22 @@ name = "dotengram"
 version = "1.0.0"
 description = "Drag-and-drop local memory cartridges shared across Claude, ChatGPT, Gemini, OpenCode, and Cursor — zero-dependency Python SDK"
 readme = "README.md"
-license = "MIT"
+license = "Apache-2.0"
 authors = [{ name = "DotEngram", email = "dev@dotengram.com" }]
 requires-python = ">=3.9"
 keywords = ["engram", "dotengram", "llm-memory", "ai-agents", "mcp", "rag", "rust"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Intended Audience :: Developers",
-  "Programming Language :: C",
+  "Programming Language :: Rust",
   "Programming Language :: Python :: 3",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
 [project.urls]
 Homepage = "https://dotengram.com"
-Repository = "https://github.com/DotEngram/engram"
-Issues = "https://github.com/DotEngram/engram/issues"
+Repository = "https://github.com/DotEngram/dotengram"
+Issues = "https://github.com/DotEngram/dotengram/issues"
 Models = "https://huggingface.co/DotEngram/engram-1"
 MultilingualModels = "https://huggingface.co/DotEngram/engram-1-multilingual"
 

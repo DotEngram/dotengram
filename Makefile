@@ -3,28 +3,28 @@ PREFIX ?= /usr/local
 
 .PHONY: all release test clippy clean install
 
-all: engram
+all: dotengram
 
-engram:
+dotengram: Cargo.toml $(wildcard src/*.rs)
 	$(CARGO) build --release
-	cp target/release/engram ./engram
+	cp target/release/dotengram ./dotengram
 
-release: engram
+release: dotengram
 
-test: engram
+test: dotengram
 	$(CARGO) test --release
-	./engram security-selftest
-	./engram ed25519-selftest
-	./engram audit-selftest
-	sh examples/demo_60s.sh ./engram
+	./dotengram security-selftest
+	./dotengram ed25519-selftest
+	./dotengram audit-selftest
+	sh examples/demo_60s.sh ./dotengram
 
 clippy:
 	$(CARGO) clippy --all-targets -- -D warnings
 
-install: engram
+install: dotengram
 	install -d "$(PREFIX)/bin"
-	install -m 755 engram "$(PREFIX)/bin/engram"
+	install -m 755 dotengram "$(PREFIX)/bin/dotengram"
 
 clean:
 	$(CARGO) clean
-	rm -f engram
+	rm -f dotengram engram

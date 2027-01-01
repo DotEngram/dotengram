@@ -7,19 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "engram hook",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "engram capture-hook --jsonl .engram/blocks.jsonl --cart .engram/project.engram",
+            "command": "dotengram hook --agent claude-code",
             "timeout": 5
           }
         ]

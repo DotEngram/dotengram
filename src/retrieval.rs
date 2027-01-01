@@ -1,18 +1,20 @@
 use std::path::Path;
 
 use crate::audit::{ed25519_read_hex_file, ed25519_verify};
-use crate::cartridge::Cartridge;
+use crate::cartridge::{compile_jsonl_preserving_model, Cartridge};
 use crate::egb::BertModel;
 use crate::egb1::format_egb1_query;
 use crate::hash::fnv1a_64;
 use crate::hygiene::{derive_usage_path, usage_record_hit, usage_rule_hash};
-use crate::model_mgr::{find_sibling_wi_head, resolve_personal_me};
+use crate::model_mgr::{
+    find_matching_installed_model, find_sibling_wi_head, resolve_personal_me,
+};
 use crate::norm::{
     clean_sloppy_prompt, extract_explicit_ids, norm_extract, prompt_extract_windows,
     prompt_strip_wrappers, text_matches_explicit_id, utf8_fold, PromptTfMap, FOCUS_LONG_THRESHOLD,
     WIN_KIND_HEAD, WIN_KIND_QUESTION, WIN_KIND_TAIL,
 };
-use crate::os::{is_regular_nosymlink, now_epoch, now_ms};
+use crate::os::{is_regular_nosymlink, now_epoch, now_ms, FileLock};
 use crate::security::{sanitize_bundle, sanitize_text};
 use crate::supersede::{rbac_repo_conflicts_org, scan_conflict_badges_fast};
 use crate::temporal::QueryFilter;
@@ -45,6 +47,7 @@ pub struct EgbSearchRes {
     pub cos_vals: [f32; 8],
     pub n: usize,
     pub used_neural: bool,
+    pub model_mismatch: bool,
     pub abstained: bool,
     pub has_qvec: bool,
     pub qvec_is_egb2: bool,
@@ -63,6 +66,7 @@ impl Default for EgbSearchRes {
             cos_vals: [0.0; 8],
             n: 0,
             used_neural: false,
+            model_mismatch: false,
             abstained: false,
             has_qvec: false,
             qvec_is_egb2: false,
@@ -939,6 +943,11 @@ fn filter_exact_explicit_ids(
     }
 }
 
+#[inline]
+fn has_question_mark(s: &str) -> bool {
+    s.contains('?') || s.contains('\u{FF1F}') || s.contains('\u{061F}')
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn cart_egb_hybrid_search_ex(
     cart: &Cartridge,
@@ -1000,7 +1009,7 @@ pub fn cart_egb_hybrid_search_ex(
             }
         }
     }
-    let has_qmark = san_prompt.contains('?');
+    let has_qmark = has_question_mark(san_prompt);
     let nfloor = cart.noise.noise_floor;
     let bypass_floor = (nfloor * 1.15).max(1.80);
     let small_single_short_bypass_block = cart.hdr.n_slots < 1000
@@ -1092,6 +1101,43 @@ pub fn cart_egb_hybrid_search_ex(
         filter_exact_explicit_ids(cart, san_prompt, &mut out.ids, &mut out.scores, None, &mut out.n);
         return Ok((out, 0));
     };
+
+    // Never dot-product incompatible embedding spaces (e.g., EGB1 vs EGB2 or different weights).
+    if cart.has_model_meta && cart.k_dim > 0 && !cart.matches_model(bm) {
+        out.model_mismatch = true;
+        out.mode_name = "fastpath_model_mismatch";
+        if is_long_haystack {
+            let lex_ok = n_lex_dedup > 0
+                && lex_sc[0] >= nfloor
+                && (lex_cid[0]
+                    || lex_ehcnt0 >= 2
+                    || (is_question_win && lex_ehcnt0 >= 1 && lex_cov[0] >= 0.55));
+            if !lex_ok {
+                out.n = 0;
+                out.abstained = true;
+                out.stop_reason = "abstained_below_noise_floor";
+                return Ok((out, 0));
+            }
+        }
+        let mut kept = 0usize;
+        for i in 0..n_lex_dedup {
+            if i > 0 && lex_ehcnt0 >= 1 {
+                let i_eh = lc
+                    .iter()
+                    .find(|c| c.idx == lex_ids[i])
+                    .map_or(0, |c| c.exact_hit_cnt);
+                if i_eh == 0 && !lex_cid[i] {
+                    continue;
+                }
+            }
+            out.ids[kept] = lex_ids[i];
+            out.scores[kept] = lex_sc[i];
+            kept += 1;
+        }
+        out.n = kept;
+        filter_exact_explicit_ids(cart, san_prompt, &mut out.ids, &mut out.scores, None, &mut out.n);
+        return Ok((out, 0));
+    }
 
     let is_egb2 = bm.is_egb2();
     out.mode_name = if is_egb2 {
@@ -1238,15 +1284,17 @@ pub fn cart_egb_hybrid_search_ex(
 
             if n_elig < 32 {
                 let tiny_c_floor = if is_egb2 {
-                    if has_qmark { 0.610 } else { 0.660 }
+                    if has_qmark { 0.530 } else { 0.585 }
                 } else if has_qmark {
-                    0.480
+                    0.430
                 } else {
-                    0.540
+                    0.470
                 };
+                let tiny_lex_c_floor = if is_egb2 { 0.520 } else { 0.415 };
                 let tiny_lex_ok = top_cid[0]
                     || (top_ehcnt >= 2 && top_cov[0] >= 0.20)
-                    || (top_ehcnt >= 1 && top_cov[0] >= 0.25 && (has_qmark || top_melen > 5));
+                    || (top_ehcnt >= 1 && top_cov[0] >= 0.25 && (has_qmark || top_melen > 5))
+                    || (top_ehcnt >= 1 && top_melen >= 3 && c0 >= tiny_lex_c_floor);
                 if (!tiny_lex_ok && c0 < tiny_c_floor)
                     || (c0 < abs_c0_floor && !top_cid[0] && top_ehcnt < 2)
                 {
@@ -1551,6 +1599,7 @@ pub fn cart_search_long_prompt(
     let mut best_wi = order[0];
     let mut total_bert_toks = 0usize;
     let mut eval_ran = 0usize;
+    let mut saw_model_mismatch = false;
     let max_eval = if bm.is_some() { 3 } else { nw };
 
     for &wi in &order {
@@ -1588,6 +1637,9 @@ pub fn cart_search_long_prompt(
         ) else {
             continue;
         };
+        if wres.model_mismatch {
+            saw_model_mismatch = true;
+        }
         total_bert_toks += wtoks;
         if wres.n > 0 && !wres.abstained {
             let ev = if wres.used_neural {
@@ -1618,12 +1670,17 @@ pub fn cart_search_long_prompt(
     } else {
         let out = EgbSearchRes {
             abstained: true,
-            mode_name: match bm {
-                Some(m) if m.is_egb2() => "egb2_hybrid",
-                Some(_) => "egb1_hybrid",
-                None => "fastpath",
+            model_mismatch: saw_model_mismatch,
+            mode_name: if saw_model_mismatch {
+                "fastpath_model_mismatch"
+            } else {
+                match bm {
+                    Some(m) if m.is_egb2() => "egb2_hybrid",
+                    Some(_) => "egb1_hybrid",
+                    None => "fastpath",
+                }
             },
-            stop_reason: if bm.is_some() {
+            stop_reason: if bm.is_some() && !saw_model_mismatch {
                 "abstained_neural_below_ev_floor"
             } else {
                 "abstained_below_noise_floor"
@@ -1635,7 +1692,183 @@ pub fn cart_search_long_prompt(
 }
 
 // =========================================================================
-// `engram enrich` (Standard, Adaptive/Multi-Hop, RBAC, Federated)
+// Dual-layer personal (`~/.dotengram/me.engram`) + project retrieval helpers
+// =========================================================================
+
+#[derive(Debug, Clone)]
+pub struct DualHit {
+    pub sym: String,
+    pub text: String,
+    pub score: f32,
+    pub is_personal: bool,
+}
+
+pub fn same_canonical_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    a.canonicalize()
+        .ok()
+        .zip(b.canonicalize().ok())
+        .is_some_and(|(ca, cb)| ca == cb)
+}
+
+/// Query `~/.dotengram/me.engram` when it exists and is distinct from `primary_cart_path`.
+/// Handles MDL1 model mismatches gracefully (auto-recompiling `me.engram` when `allow_recompile`
+/// is true, or loading a matching installed model / falling back to lexical search).
+#[allow(clippy::too_many_arguments)]
+pub fn search_personal_layer(
+    primary_cart_path: &Path,
+    bm: Option<&BertModel>,
+    model_path: Option<&Path>,
+    san_prompt: &str,
+    qf: Option<&QueryFilter>,
+    max_k: usize,
+    elbow_ratio: f32,
+    neural_always: bool,
+    allow_recompile: bool,
+) -> (bool, Vec<DualHit>) {
+    let Some((me_j, me_c)) = resolve_personal_me() else {
+        return (false, Vec::new());
+    };
+    if same_canonical_path(&me_c, primary_cart_path) {
+        return (false, Vec::new());
+    }
+    let Ok(mut me_cart) = Cartridge::load_file(&me_c) else {
+        return (false, Vec::new());
+    };
+    if me_cart.n_slots() == 0 {
+        return (true, Vec::new());
+    }
+
+    let mut alt_bm: Option<BertModel> = None;
+    if me_cart.has_model_meta && me_cart.k_dim > 0 {
+        if let Some(active_bm) = bm {
+            if !me_cart.matches_model(active_bm) {
+                if allow_recompile && me_j.is_file() {
+                    let lock_p = me_c
+                        .parent()
+                        .map(|p| p.join("personal.lock"))
+                        .unwrap_or_else(|| me_c.with_extension("lock"));
+                    let _lock = FileLock::open(&lock_p, true, false).ok();
+                    if compile_jsonl_preserving_model(&me_j, &me_c, model_path).is_ok() {
+                        if let Ok(reloaded) = Cartridge::load_file(&me_c) {
+                            me_cart = reloaded;
+                        }
+                    }
+                } else if let Some(mp) =
+                    find_matching_installed_model(me_cart.model_magic, &me_cart.model_sha256)
+                {
+                    alt_bm = BertModel::load_file(&mp).ok();
+                }
+            }
+        }
+    }
+
+    let eff_bm = alt_bm.as_ref().or(bm);
+    let cap_k = max_k.clamp(1, 4);
+    let Ok((mres, _)) = cart_search_long_prompt(
+        &me_cart,
+        eff_bm,
+        None,
+        san_prompt,
+        0,
+        0,
+        qf,
+        cap_k,
+        neural_always,
+    ) else {
+        return (true, Vec::new());
+    };
+    if mres.n == 0 || mres.abstained {
+        return (true, Vec::new());
+    }
+
+    let keep = if mres.used_neural {
+        let bg_base = if me_cart.n_slots() < 8 {
+            (0.78 * mres.cos_bg_mean).min(0.28)
+        } else {
+            0.78 * mres.cos_bg_mean
+        };
+        let exc: Vec<f32> = mres.scores[..mres.n]
+            .iter()
+            .map(|&s| (s - bg_base).max(0.0))
+            .collect();
+        select_neural_elbow_k(&exc, elbow_ratio, cap_k)
+    } else {
+        select_elbow_k(
+            &mres.scores[..mres.n],
+            me_cart.noise.noise_floor,
+            elbow_ratio,
+            cap_k,
+        )
+    };
+
+    let mut out = Vec::with_capacity(keep);
+    for idx_i in 0..keep {
+        let id = mres.ids[idx_i];
+        if id < 0 || (id as usize) >= me_cart.n_slots() {
+            continue;
+        }
+        let tp = me_cart.slot_text(id as usize);
+        if tp.is_empty() {
+            continue;
+        }
+        let (hsr, _) = sanitize_text(tp);
+        if hsr.blocked {
+            continue;
+        }
+        out.push(DualHit {
+            sym: me_cart.slot_sym(id as usize).to_string(),
+            text: tp.to_string(),
+            score: mres.scores[idx_i],
+            is_personal: true,
+        });
+    }
+    (true, out)
+}
+
+/// Merge primary (project/mounted) hits with personal (`me.engram`) hits.
+/// Deduplicates by text and exact key (project rules win on exact key match)
+/// while enforcing `max_out` and the token budget `max_tokens`.
+pub fn merge_dual_hits(
+    primary: Vec<DualHit>,
+    personal: Vec<DualHit>,
+    max_out: usize,
+    max_tokens: usize,
+) -> (Vec<DualHit>, usize) {
+    let mut merged: Vec<DualHit> = Vec::with_capacity(max_out.min(primary.len() + personal.len()));
+    let mut tot_toks = 0usize;
+
+    let mut try_push = |hit: DualHit| {
+        if merged.len() >= max_out {
+            return;
+        }
+        if merged
+            .iter()
+            .any(|m| m.text == hit.text || (!hit.sym.is_empty() && m.sym == hit.sym))
+        {
+            return;
+        }
+        let bt = est_tokens(&hit.text);
+        if !merged.is_empty() && tot_toks + bt > max_tokens {
+            return;
+        }
+        tot_toks += bt;
+        merged.push(hit);
+    };
+
+    for h in primary {
+        try_push(h);
+    }
+    for h in personal {
+        try_push(h);
+    }
+    (merged, tot_toks)
+}
+
+// =========================================================================
+// `dotengram enrich` (Standard, Adaptive/Multi-Hop, RBAC, Federated)
 // =========================================================================
 
 #[allow(clippy::too_many_arguments)]
@@ -1702,10 +1935,21 @@ pub fn cmd_enrich(
         0
     };
 
+    let loaded_bm = match model_path {
+        Some(mp) => match BertModel::load_file(mp) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!("enrich: {}", e);
+                return 1;
+            }
+        },
+        None => None,
+    };
+
     let (hres, best_win) = match cart_search_long_prompt(
         &cart,
+        loaded_bm.as_ref(),
         None,
-        model_path,
         &san,
         dh,
         bh,
@@ -1726,23 +1970,33 @@ pub fn cmd_enrich(
     let mut top_score = if n_top > 0 { hres.scores[0] } else { 0.0 };
     let hy = clean_sloppy_prompt(if !best_win.is_empty() { &best_win } else { &san });
 
-    let mut blocks: Vec<(String, f32)> = Vec::new();
+    let mut primary_hits: Vec<DualHit> = Vec::new();
     for (i, &id) in top3[..n_top].iter().enumerate() {
         if id >= 0 && (id as usize) < cart.n_slots() {
+            let tp = cart.slot_text(id as usize);
+            let (hsr, _) = sanitize_text(tp);
+            if hsr.blocked || tp.is_empty() {
+                continue;
+            }
             let sc = if i == 0 {
                 top_score
             } else {
                 top_score * if i == 1 { 0.85 } else { 0.70 }
             };
-            blocks.push((cart.slot_text(id as usize).to_string(), sc));
+            primary_hits.push(DualHit {
+                sym: cart.slot_sym(id as usize).to_string(),
+                text: tp.to_string(),
+                score: sc,
+                is_personal: false,
+            });
         }
     }
 
-    // Sibling *.engram auto-discovery inside `.engram/`
+    // Sibling *.engram auto-discovery inside `.dotengram/`
     let mut n_extra_loaded = 0usize;
     let mut n_extra_rejected = 0usize;
     if let (Some(parent), Some(base_name)) = (cart_path.parent(), cart_path.file_name()) {
-        let is_dot_engram = parent.file_name().and_then(|s| s.to_str()) == Some(".engram");
+        let is_dot_engram = parent.file_name().and_then(|s| s.to_str()) == Some(".dotengram");
         if is_dot_engram {
             if let Ok(rd) = std::fs::read_dir(parent) {
                 let mut cands: Vec<std::path::PathBuf> = rd
@@ -1768,25 +2022,35 @@ pub fn cmd_enrich(
                     let elc = cart_score_lexical(&ec, &hy, dh, bh, Some(&qf), 3);
                     for c in elc.into_iter().take(3) {
                         let etp = ec.slot_text(c.idx as usize);
-                        if etp.is_empty() || blocks.iter().any(|(b, _)| b == etp) {
+                        let (hsr, _) = sanitize_text(etp);
+                        if hsr.blocked
+                            || etp.is_empty()
+                            || primary_hits.iter().any(|h| h.text == etp)
+                        {
                             continue;
                         }
-                        if blocks.len() < 3 {
-                            blocks.push((etp.to_string(), c.score));
-                        } else if let Some((min_i, &(_, min_s))) = blocks
+                        let hit = DualHit {
+                            sym: ec.slot_sym(c.idx as usize).to_string(),
+                            text: etp.to_string(),
+                            score: c.score,
+                            is_personal: false,
+                        };
+                        if primary_hits.len() < 3 {
+                            primary_hits.push(hit);
+                        } else if let Some((min_i, min_h)) = primary_hits
                             .iter()
                             .enumerate()
-                            .min_by(|a, b| a.1 .1.total_cmp(&b.1 .1))
+                            .min_by(|a, b| a.1.score.total_cmp(&b.1.score))
                         {
-                            if c.score > min_s {
-                                blocks[min_i] = (etp.to_string(), c.score);
+                            if c.score > min_h.score {
+                                primary_hits[min_i] = hit;
                             }
                         }
                     }
-                    blocks.sort_by(|a, b| b.1.total_cmp(&a.1));
-                    if let Some(&(_, s0)) = blocks.first() {
-                        if s0 > top_score {
-                            top_score = s0;
+                    primary_hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+                    if let Some(first) = primary_hits.first() {
+                        if first.score > top_score {
+                            top_score = first.score;
                         }
                     }
                     n_extra_loaded += 1;
@@ -1795,37 +2059,35 @@ pub fn cmd_enrich(
         }
     }
 
-    // $HOME/.engram/me.engram auto-stacking
-    let mut me_stacked = false;
-    if let Some((_, me_c)) = resolve_personal_me() {
-        if me_c != cart_path {
-            if let Ok(me_cart) = Cartridge::load_file(&me_c) {
-                me_stacked = true;
-                let me_lc = cart_score_lexical(&me_cart, &hy, 0, 0, Some(&qf), 2);
-                if let Some(c0) = me_lc.first() {
-                    if c0.score > 0.0 && (c0.score >= me_cart.noise.noise_floor || blocks.is_empty())
-                    {
-                        let mtp = me_cart.slot_text(c0.idx as usize).to_string();
-                        if blocks.len() < 3 {
-                            blocks.push((mtp, c0.score));
-                        } else if c0.score > top_score * 0.5 {
-                            blocks[2] = (mtp, c0.score);
-                        }
-                    }
-                }
-            }
+    // Dual-layer `$HOME/.dotengram/me.engram` auto-stacking (neural/lexical parity + deduplication)
+    let (me_stacked, personal_hits) = search_personal_layer(
+        cart_path,
+        loaded_bm.as_ref(),
+        model_path,
+        &san,
+        Some(&qf),
+        3,
+        DEFAULT_ELBOW_RAT,
+        neural_always,
+        false,
+    );
+    if let Some(p0) = personal_hits.first() {
+        if primary_hits.is_empty() && p0.score > top_score {
+            top_score = p0.score;
         }
     }
-
-    let blk_refs: Vec<&str> = blocks.iter().map(|(s, _)| s.as_str()).collect();
+    let (merged_hits, _) = merge_dual_hits(primary_hits, personal_hits, 5, MAX_TOKENS_HARD);
+    let syms: Vec<&str> = merged_hits.iter().map(|h| h.sym.as_str()).collect();
+    let blk_refs: Vec<&str> = merged_hits.iter().map(|h| h.text.as_str()).collect();
+    let (conf_flags, _) = scan_conflict_badges_fast(&syms, &blk_refs);
     let br = if !blk_refs.is_empty() {
         sanitize_bundle(&blk_refs)
     } else {
         Default::default()
     };
 
-    // Local telemetry `.engram/usage.bin`
-    if !br.blocked && !blocks.is_empty() && cart_path.to_string_lossy().contains(".engram") {
+    // Local telemetry `.dotengram/usage.bin`
+    if !br.blocked && !merged_hits.is_empty() && cart_path.to_string_lossy().contains(".dotengram") {
         let upath = derive_usage_path(cart_path);
         let now_ep = now_epoch();
         for &id in &top3[..n_top] {
@@ -1864,8 +2126,23 @@ pub fn cmd_enrich(
     }
 
     let ms = now_ms() - t0;
-    let out_blocks: Vec<&str> = if br.blocked { Vec::new() } else { blk_refs };
-    crate::activity::log_search(&out_blocks, ms);
+    let out_blocks: Vec<String> = if br.blocked {
+        Vec::new()
+    } else {
+        blk_refs
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| {
+                if conf_flags[i] {
+                    format!("[\u{26A0}\u{FE0F} conflict] {}", t)
+                } else {
+                    t.to_string()
+                }
+            })
+            .collect()
+    };
+    let out_refs: Vec<&str> = out_blocks.iter().map(|s| s.as_str()).collect();
+    crate::activity::log_search(&out_refs, ms);
     let mut obj = serde_json::json!({
         "cmd": "enrich",
         "mode": mode,
@@ -1878,6 +2155,11 @@ pub fn cmd_enrich(
         "top3": top3,
         "blocks": out_blocks,
     });
+    if hres.model_mismatch {
+        obj.as_object_mut()
+            .unwrap()
+            .insert("model_mismatch".into(), true.into());
+    }
     if wi_enabled {
         let wi_toks = if wir.band == WI_BAND_CLEAR {
             18
@@ -1908,6 +2190,222 @@ pub fn cmd_enrich(
     }
     println!("{}", obj);
     0
+}
+
+#[derive(Debug, Clone)]
+struct MhNovelEntity {
+    tok: String,
+    is_cid: bool,
+    hash: u64,
+    idf: f32,
+}
+
+fn mh_is_stopword(w: &str) -> bool {
+    if w.len() < 3 {
+        return true;
+    }
+    const SW: &[&str] = &[
+        "the", "and", "for", "with", "from", "that", "this", "these", "those", "our", "your",
+        "their", "what", "which", "who", "when", "where", "why", "how", "does", "can", "could",
+        "should", "would", "will", "not", "all", "any", "some", "into", "out", "over", "under",
+        "about", "than", "then", "there", "here", "has", "have", "had", "using", "used", "use",
+        "make", "get", "set", "new", "file", "code", "line", "must", "shall", "only", "always",
+        "never", "strictly", "required", "rule", "policy", "protocol", "config", "setting",
+        "value", "level", "rate", "ratio", "limit", "check", "gate", "guard", "default",
+        "current", "active", "updated", "version", "module", "service", "system", "data",
+        "prod", "staging", "requires", "depends", "delegates", "governed",
+    ];
+    SW.contains(&w)
+}
+
+fn mh_seen_add_text(seen: &mut std::collections::HashSet<u64>, txt: &str) {
+    let b = txt.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() {
+        while i < b.len() && !(b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'-') {
+            i += 1;
+        }
+        let mut s = i;
+        while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'-') {
+            i += 1;
+        }
+        let mut e = i;
+        while s < e && b[s] == b'-' {
+            s += 1;
+        }
+        while e > s && b[e - 1] == b'-' {
+            e -= 1;
+        }
+        if e <= s {
+            continue;
+        }
+        let slice = &b[s..e.min(s + 47)];
+        let mut low = Vec::with_capacity(slice.len());
+        let mut und = Vec::with_capacity(slice.len());
+        let mut hd = false;
+        for &c in slice {
+            let lc = c.to_ascii_lowercase();
+            low.push(lc);
+            if lc == b'-' {
+                hd = true;
+                und.push(b'_');
+            } else {
+                und.push(lc);
+            }
+        }
+        seen.insert(fnv1a_64(&low));
+        if hd {
+            seen.insert(fnv1a_64(&und));
+        }
+    }
+    let nt = norm_extract(txt);
+    for t in nt {
+        seen.insert(fnv1a_64(t.tok.as_bytes()));
+    }
+}
+
+fn mh_extract_novel_candidates(
+    txt: &str,
+    seen: &std::collections::HashSet<u64>,
+    cap: usize,
+) -> Vec<MhNovelEntity> {
+    let mut out: Vec<MhNovelEntity> = Vec::with_capacity(cap.min(32));
+    let b = txt.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() && out.len() < cap {
+        while i < b.len() && !(b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'-') {
+            i += 1;
+        }
+        let mut s = i;
+        while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'-') {
+            i += 1;
+        }
+        let mut e = i;
+        while s < e && b[s] == b'-' {
+            s += 1;
+        }
+        while e > s && b[e - 1] == b'-' {
+            e -= 1;
+        }
+        if e <= s {
+            continue;
+        }
+        let slice = &b[s..e.min(s + 47)];
+        let tok: String = slice
+            .iter()
+            .map(|&c| {
+                let lc = c.to_ascii_lowercase();
+                if lc == b'-' { '_' } else { lc as char }
+            })
+            .collect();
+        if mh_is_stopword(&tok) {
+            continue;
+        }
+        let hv = fnv1a_64(tok.as_bytes());
+        if seen.contains(&hv) || out.iter().any(|x| x.hash == hv) {
+            continue;
+        }
+        let is_cid = is_cid_token(tok.as_bytes());
+        out.push(MhNovelEntity {
+            tok,
+            is_cid,
+            hash: hv,
+            idf: 0.0,
+        });
+    }
+    let nt = norm_extract(txt);
+    for t in nt {
+        if out.len() >= cap {
+            break;
+        }
+        if t.tok.len() < 4 || t.tok.len() >= 47 {
+            continue;
+        }
+        let hv = fnv1a_64(t.tok.as_bytes());
+        if seen.contains(&hv) || out.iter().any(|x| x.hash == hv) {
+            continue;
+        }
+        out.push(MhNovelEntity {
+            tok: t.tok,
+            is_cid: true,
+            hash: hv,
+            idf: 0.0,
+        });
+    }
+    out
+}
+
+fn mh_score_unvisited(
+    c: &Cartridge,
+    cands: &[MhNovelEntity],
+    dh: u64,
+    bh: u64,
+    qf: Option<&QueryFilter>,
+    visited: &std::collections::HashSet<usize>,
+    top_k: usize,
+) -> Vec<CandScore> {
+    if c.n_slots() == 0 || c.hdr.n_vocab == 0 || cands.is_empty() || top_k == 0 {
+        return Vec::new();
+    }
+    let inv_avgdl = 1.0f32 / c.hdr.avg_dl.max(1.0);
+    let mut scores: std::collections::HashMap<usize, f32> = std::collections::HashMap::new();
+    for ne in cands {
+        let Some(tm) = c.find_term(ne.tok.as_bytes()) else {
+            continue;
+        };
+        if tm.post_off + tm.post_cnt > c.hdr.n_postings {
+            continue;
+        }
+        let qw = if ne.is_cid { 2.8f32 } else { 1.4f32 };
+        let df_mult = adaptive_df_sharp_mult(tm.post_cnt, c.hdr.n_slots, tm.idf, c.hdr.oov_idf);
+        for pi in 0..tm.post_cnt {
+            let po = c.posting(tm.post_off + pi);
+            let si = po.slot_idx as usize;
+            if si >= c.n_slots() || visited.contains(&si) || !c.slot_is_eligible(si, dh, bh, qf) {
+                continue;
+            }
+            let dl = c.slot_meta(si).dl;
+            let denom = 1.2 * (0.25 + 0.75 * dl * inv_avgdl);
+            let tf = po.tf;
+            let contrib = tm.idf * df_mult * (tf * 2.2) / (tf + denom) * qw;
+            let val = if tm.is_concept != 0 { 0.85 * contrib } else { contrib };
+            *scores.entry(si).or_insert(0.0) += val;
+        }
+    }
+    // Exact CID symbol tie-break bonus (+4.0)
+    for (&si, sc) in scores.iter_mut() {
+        if *sc <= 0.0 {
+            continue;
+        }
+        let sym = c.slot_sym_bytes(si);
+        if sym.len() >= 4 {
+            for ne in cands {
+                if ne.is_cid
+                    && sym.len() == ne.tok.len()
+                    && sym
+                        .iter()
+                        .zip(ne.tok.as_bytes().iter())
+                        .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+                {
+                    *sc += 4.0;
+                    break;
+                }
+            }
+        }
+    }
+    let mut ranked: Vec<CandScore> = scores
+        .into_iter()
+        .filter(|&(_, sc)| sc > 0.0)
+        .map(|(si, sc)| CandScore {
+            idx: si as i32,
+            score: sc,
+            cal_s1: sc,
+            ..Default::default()
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.idx.cmp(&b.idx)));
+    ranked.truncate(top_k);
+    ranked
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1968,10 +2466,21 @@ pub fn cmd_enrich_adaptive(
     };
     let max_toks = max_tokens.clamp(64, MAX_TOKENS_HARD);
 
+    let loaded_bm = match model_path {
+        Some(mp) => match BertModel::load_file(mp) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!("enrich: {}", e);
+                return 1;
+            }
+        },
+        None => None,
+    };
+
     let (hres, best_win) = match cart_search_long_prompt(
         &cart,
+        loaded_bm.as_ref(),
         None,
-        model_path,
         &san,
         dh,
         bh,
@@ -1991,7 +2500,11 @@ pub fn cmd_enrich_adaptive(
     } else if top_k_mode > 0 {
         hres.n.min(max_k)
     } else if hres.used_neural {
-        let bg_base = 0.78 * hres.cos_bg_mean;
+        let bg_base = if cart.n_slots() < 8 {
+            (0.78 * hres.cos_bg_mean).min(0.28)
+        } else {
+            0.78 * hres.cos_bg_mean
+        };
         let exc: Vec<f32> = hres.scores[..hres.n]
             .iter()
             .map(|&s| (s - bg_base).max(0.0))
@@ -2025,8 +2538,15 @@ pub fn cmd_enrich_adaptive(
         tot_toks += bt;
     }
 
-    // Optional multi-hop expansion (cycle-safe!)
+    // Surprise-gated adaptive multi-hop expansion (cycle-safe + mid-chain security!)
     let mut hops_executed = 1usize;
+    let mut mh_stop_reason: &'static str = if out_slots.is_empty() {
+        hres.stop_reason
+    } else if hops_mode == 1 || max_hops <= 1 {
+        "single_hop_mode"
+    } else {
+        "no_novel_entities"
+    };
     let hop_limit = if hops_mode == 0 {
         max_hops.clamp(1, MAX_HOPS_HARD)
     } else {
@@ -2034,41 +2554,185 @@ pub fn cmd_enrich_adaptive(
     };
     if hop_limit > 1 && !out_slots.is_empty() {
         let mut visited: std::collections::HashSet<usize> = out_slots.iter().copied().collect();
-        let mut frontier_idx = 0usize;
-        while hops_executed < hop_limit
-            && frontier_idx < out_slots.len()
-            && out_slots.len() < MULTIHOP_MAX_OUT
-            && tot_toks < max_toks
-        {
-            let cur_txt = cart.slot_text(out_slots[frontier_idx]);
-            frontier_idx += 1;
-            let hop_cands = cart_score_lexical(&cart, cur_txt, dh, bh, Some(&qf), 4);
-            let mut added_any = false;
-            for c in hop_cands {
-                let si = c.idx as usize;
-                if visited.contains(&si) || c.score < cart.noise.noise_floor * 1.15 {
-                    continue;
-                }
-                let tp = cart.slot_text(si);
-                let bt = est_tokens(tp);
-                if tot_toks + bt > max_toks {
-                    continue;
-                }
-                visited.insert(si);
-                out_slots.push(si);
-                tot_toks += bt;
-                added_any = true;
+        let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::with_capacity(128);
+        mh_seen_add_text(&mut seen, &san);
+
+        let mut frontier_start = 0usize;
+        let mut frontier_end = out_slots.len();
+        let surprise_idf_min = (cart.hdr.oov_idf * 0.45).max(1.2);
+        let max_bridge_df = (cart.hdr.n_slots / 15).clamp(6, 12);
+        let nfloor = cart.noise.noise_floor;
+        let mut ineligible_midchain_skipped = 0usize;
+
+        for hop in 2..=hop_limit {
+            if out_slots.len() >= MULTIHOP_MAX_OUT || frontier_start >= frontier_end {
                 break;
             }
-            if !added_any {
+            if tot_toks >= max_toks {
+                mh_stop_reason = "token_ceiling";
                 break;
             }
-            hops_executed += 1;
+            let mut cands: Vec<MhNovelEntity> = Vec::with_capacity(48);
+            let mut saw_cycle_ptr = false;
+            for &fsi in &out_slots[frontier_start..frontier_end] {
+                let ftxt = cart.slot_text(fsi);
+                let tmp = mh_extract_novel_candidates(ftxt, &seen, 32);
+                for mut ne in tmp {
+                    if cands.len() >= 48 {
+                        break;
+                    }
+                    let Some(tm) = cart.find_term(ne.tok.as_bytes()) else {
+                        continue;
+                    };
+                    if tm.post_cnt < 2 || tm.post_cnt > max_bridge_df {
+                        continue;
+                    }
+                    if !ne.is_cid && (tm.post_cnt > 4 || tm.idf < surprise_idf_min) {
+                        continue;
+                    }
+                    let mut has_unvisited = false;
+                    let mut has_visited_other = false;
+                    if tm.post_off + tm.post_cnt <= cart.hdr.n_postings {
+                        for pi in 0..tm.post_cnt {
+                            let si = cart.posting(tm.post_off + pi).slot_idx as usize;
+                            if si == fsi || si >= cart.n_slots() {
+                                continue;
+                            }
+                            if !cart.slot_is_eligible(si, dh, bh, Some(&qf)) {
+                                ineligible_midchain_skipped += 1;
+                                continue;
+                            }
+                            if visited.contains(&si) {
+                                has_visited_other = true;
+                            } else {
+                                has_unvisited = true;
+                            }
+                        }
+                    }
+                    if has_visited_other && !has_unvisited {
+                        saw_cycle_ptr = true;
+                        continue;
+                    }
+                    if !has_unvisited {
+                        continue;
+                    }
+                    ne.idf = tm.idf;
+                    if !cands.iter().any(|c| c.hash == ne.hash) {
+                        cands.push(ne);
+                    }
+                }
+                mh_seen_add_text(&mut seen, ftxt);
+            }
+            if cands.is_empty() {
+                mh_stop_reason = if saw_cycle_ptr {
+                    "cycle_detected"
+                } else if ineligible_midchain_skipped > 0 {
+                    "blocked_temporal_or_scope_midchain"
+                } else {
+                    "no_novel_entities"
+                };
+                break;
+            }
+            cands.sort_by(|a, b| {
+                b.is_cid
+                    .cmp(&a.is_cid)
+                    .then_with(|| b.idf.total_cmp(&a.idf))
+            });
+            cands.truncate(6);
+
+            let nxt = mh_score_unvisited(&cart, &cands, dh, bh, Some(&qf), &visited, 4);
+            if nxt.is_empty() {
+                mh_stop_reason = if saw_cycle_ptr {
+                    "cycle_detected"
+                } else {
+                    "no_unvisited_target"
+                };
+                break;
+            }
+
+            let mut picked: Option<usize> = None;
+            for ck in 0..nxt.len() {
+                let c_sc = nxt[ck].score;
+                let c_nxt = if ck + 1 < nxt.len() {
+                    nxt[ck + 1].score
+                } else {
+                    0.0
+                };
+                let hop_floor = nfloor.max(1.5);
+                let hop_rel = if c_sc > 1e-6 {
+                    (c_sc - c_nxt) / c_sc
+                } else {
+                    0.0
+                };
+                if !(c_sc >= hop_floor
+                    && (c_sc >= 2.2 || hop_rel >= 0.15 || c_sc >= 2.2 * hop_floor))
+                {
+                    if picked.is_none() {
+                        mh_stop_reason = "low_confidence_margin";
+                    }
+                    break;
+                }
+                let csi = nxt[ck].idx as usize;
+                let ctp = cart.slot_text(csi);
+                let (hsr, _) = sanitize_text(ctp);
+                if hsr.blocked {
+                    visited.insert(csi);
+                    mh_stop_reason = "blocked_sec_midchain";
+                    continue;
+                }
+                picked = Some(csi);
+                break;
+            }
+            let Some(psi) = picked else {
+                break;
+            };
+            let tp = cart.slot_text(psi);
+            let bt = est_tokens(tp);
+            if tot_toks + bt > max_toks {
+                mh_stop_reason = "token_ceiling";
+                break;
+            }
+            frontier_start = out_slots.len();
+            out_slots.push(psi);
+            visited.insert(psi);
+            tot_toks += bt;
+            frontier_end = out_slots.len();
+            hops_executed = hop;
+            mh_stop_reason = if hop == hop_limit {
+                "max_hops_reached"
+            } else {
+                "chain_complete"
+            };
         }
     }
 
-    let syms: Vec<&str> = out_slots.iter().map(|&s| cart.slot_sym(s)).collect();
-    let txts: Vec<&str> = out_slots.iter().map(|&s| cart.slot_text(s)).collect();
+    let primary_hits: Vec<DualHit> = out_slots
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| DualHit {
+            sym: cart.slot_sym(s).to_string(),
+            text: cart.slot_text(s).to_string(),
+            score: if i < hres.n { hres.scores[i] } else { 0.0 },
+            is_personal: false,
+        })
+        .collect();
+    let (me_stacked, personal_hits) = search_personal_layer(
+        cart_path,
+        loaded_bm.as_ref(),
+        model_path,
+        &san,
+        Some(&qf),
+        max_k.min(4),
+        elbow_ratio,
+        neural_always,
+        false,
+    );
+    let (merged_hits, merged_toks) =
+        merge_dual_hits(primary_hits, personal_hits, MULTIHOP_MAX_OUT, max_toks);
+    tot_toks = merged_toks;
+
+    let syms: Vec<&str> = merged_hits.iter().map(|h| h.sym.as_str()).collect();
+    let txts: Vec<&str> = merged_hits.iter().map(|h| h.text.as_str()).collect();
     let (conf_flags, _) = scan_conflict_badges_fast(&syms, &txts);
     let br = if !txts.is_empty() {
         sanitize_bundle(&txts)
@@ -2125,15 +2789,21 @@ pub fn cmd_enrich_adaptive(
         "cmd": "enrich",
         "mode": hres.mode_name,
         "adaptive": true,
+        "me_engram_stacked": me_stacked,
         "blocked_sec": br.blocked,
-        "abstained": hres.abstained || formatted.is_empty(),
-        "stop_reason": hres.stop_reason,
+        "abstained": formatted.is_empty(),
+        "stop_reason": if hop_limit > 1 && !out_slots.is_empty() { mh_stop_reason } else if !formatted.is_empty() { "ok" } else { hres.stop_reason },
         "k_selected": formatted.len(),
         "hops_executed": hops_executed,
         "est_tokens": tot_toks,
         "wall_ms": now_ms() - t0,
         "blocks": formatted,
     });
+    if hres.model_mismatch {
+        obj.as_object_mut()
+            .unwrap()
+            .insert("model_mismatch".into(), true.into());
+    }
     if wi_enabled {
         let m = obj.as_object_mut().unwrap();
         m.insert("write_intent_score".into(), wir.score.into());

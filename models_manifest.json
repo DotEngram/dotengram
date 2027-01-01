@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "project": "DotEngram",
   "homepage": "https://dotengram.com",
-  "repository": "https://github.com/DotEngram/engram",
+  "repository": "https://github.com/DotEngram/dotengram",
   "models": [
     {
       "id": "engram-1",
@@ -23,7 +23,7 @@
     },
     {
       "id": "engram-1-multilingual",
-      "display_name": "engram-1-multilingual (14 Languages incl. India & China, 67.8 MiB)",
+      "display_name": "engram-1-multilingual — 14 languages (15 locales: EN, ZH-CN, ZH-TW, HI, Hinglish, TA, BN, TE, ES, DE, FR, RO, JA, PT, AR), 67.8 MiB",
       "default": false,
       "license": "apache-2.0",
       "languages": ["en", "zh-CN", "zh-TW", "hi", "hi-Latn", "ta", "bn", "te", "es", "de", "fr", "ro", "ja", "pt", "ar"],

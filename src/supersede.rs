@@ -634,3 +634,592 @@ pub fn rbac_repo_conflicts_org(
     }
     false
 }
+
+fn norm_scope_for_supersede(scope: &str) -> Vec<String> {
+    let mut tags: Vec<String> = scope
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "conflict_check")
+        .collect();
+    tags.sort();
+    tags.dedup();
+    tags
+}
+
+fn sup_stem_tok(raw: &str) -> String {
+    let mut s = raw
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .to_ascii_lowercase();
+    if s.len() >= 5 && s.ends_with("ies") {
+        s.truncate(s.len() - 3);
+        s.push('y');
+    } else if s.len() >= 5 && s.ends_with('s') && !s.ends_with("ss") {
+        s.pop();
+    }
+    s
+}
+
+fn is_qual_stop(w: &str) -> bool {
+    matches!(
+        w,
+        "the"
+            | "a"
+            | "an"
+            | "our"
+            | "my"
+            | "your"
+            | "their"
+            | "this"
+            | "that"
+            | "these"
+            | "those"
+            | "all"
+            | "any"
+            | "every"
+            | "each"
+            | "in"
+            | "on"
+            | "at"
+            | "of"
+            | "to"
+            | "for"
+            | "with"
+            | "by"
+            | "from"
+            | "as"
+            | "and"
+            | "or"
+            | "be"
+            | "is"
+            | "are"
+            | "now"
+            | "here"
+            | "there"
+            | "repo"
+            | "repository"
+            | "project"
+            | "codebase"
+            | "everything"
+            | "always"
+            | "never"
+            | "only"
+            | "running"
+            | "using"
+            | "doing"
+            | "making"
+            | "writing"
+            | "primary"
+            | "default"
+            | "main"
+            | "new"
+            | "old"
+            | "current"
+            | "active"
+            | "other"
+            | "more"
+            | "most"
+            | "some"
+            | "such"
+            | "own"
+            | "same"
+    )
+}
+
+fn is_generic_qual_head(w: &str) -> bool {
+    matches!(
+        w,
+        "app"
+            | "service"
+            | "site"
+            | "code"
+            | "file"
+            | "test"
+            | "build"
+            | "script"
+            | "tool"
+            | "job"
+            | "system"
+            | "package"
+            | "dependency"
+            | "query"
+            | "call"
+            | "log"
+            | "queue"
+            | "workflow"
+            | "pipeline"
+            | "cluster"
+            | "environment"
+            | "env"
+            | "container"
+            | "database"
+            | "db"
+            | "endpoint"
+            | "api"
+            | "component"
+            | "module"
+            | "layer"
+    )
+}
+
+fn find_word_after(low: &str, pat: &str, start: usize) -> Option<usize> {
+    let hb = low.as_bytes();
+    let pb = pat.as_bytes();
+    if pb.is_empty() || start + pb.len() > hb.len() {
+        return None;
+    }
+    for i in start..=hb.len() - pb.len() {
+        if &hb[i..i + pb.len()] == pb {
+            let l_ok = i == 0 || !(hb[i - 1].is_ascii_alphanumeric() || hb[i - 1] == b'_');
+            let r_ok = i + pb.len() >= hb.len()
+                || !(hb[i + pb.len()].is_ascii_alphanumeric() || hb[i + pb.len()] == b'_');
+            if l_ok && r_ok {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// Extracts component/environment/purpose qualifier tokens after `for ...` / `in ...` / `on ...`
+/// (ignoring generic whole-repo phrases like `"in this repo"`, `"in this project"`, `"from now on"`).
+fn extract_target_qualifiers(text: &str) -> Vec<String> {
+    let low = text[..text.floor_char_boundary(text.len().min(1024))].to_ascii_lowercase();
+    let mut quals: Vec<String> = Vec::new();
+    for prep in ["for ", "in ", "on ", "during "] {
+        let mut pos = 0usize;
+        while let Some(idx) = find_word_after(&low, prep.trim(), pos) {
+            pos = idx + prep.len();
+            // Skip temporal/update idioms: "from now on", "on friday", "on thursday", "going forward"
+            if prep == "on " {
+                let before = low[..idx].trim_end();
+                if before.ends_with("from now") || before.ends_with("now") {
+                    continue;
+                }
+            }
+            if pos >= low.len() {
+                break;
+            }
+            let rest = &low[pos..];
+            // Cut at clause / preposition boundaries
+            let mut end = rest.len();
+            for stop in [
+                ",", ";", ".", "!", "?", " instead", " rather", " over ", " not ", " never ",
+                " always ", " from ", " to ", " with ", " when ", " unless ", " because ",
+                " in this repo", " in this project", " in the repo", " in our repo",
+            ] {
+                if let Some(p) = rest.find(stop) {
+                    if p < end {
+                        end = p;
+                    }
+                }
+            }
+            let frag = rest[..end].trim();
+            if frag.is_empty() {
+                continue;
+            }
+            // Skip pure weekday/time phrases ("on thursday mornings", "on friday afternoons")
+            if prep == "on "
+                && (frag.starts_with("monday")
+                    || frag.starts_with("tuesday")
+                    || frag.starts_with("wednesday")
+                    || frag.starts_with("thursday")
+                    || frag.starts_with("friday")
+                    || frag.starts_with("saturday")
+                    || frag.starts_with("sunday"))
+            {
+                continue;
+            }
+            let mut words: Vec<String> = Vec::new();
+            for raw_w in frag.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
+                if words.len() >= 4 {
+                    break;
+                }
+                let w = sup_stem_tok(raw_w);
+                if w.len() < 2 || is_qual_stop(&w) {
+                    continue;
+                }
+                // Pure digits are values, not scope qualifiers
+                if w.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                words.push(w);
+            }
+            for w in words {
+                if !quals.contains(&w) {
+                    quals.push(w);
+                }
+            }
+        }
+    }
+    quals
+}
+
+fn qualifiers_conflict(qa: &[String], qb: &[String]) -> bool {
+    if qa.is_empty() || qb.is_empty() {
+        return false;
+    }
+    // Check distinguishing (non-generic-head) tokens first; fall back to full sets if all are heads.
+    let da: Vec<&String> = qa.iter().filter(|w| !is_generic_qual_head(w)).collect();
+    let db: Vec<&String> = qb.iter().filter(|w| !is_generic_qual_head(w)).collect();
+    let (sa, sb): (Vec<&String>, Vec<&String>) = if !da.is_empty() && !db.is_empty() {
+        (da, db)
+    } else {
+        (qa.iter().collect(), qb.iter().collect())
+    };
+    let a_has_uniq = sa.iter().any(|w| !sb.contains(w));
+    let b_has_uniq = sb.iter().any(|w| !sa.contains(w));
+    a_has_uniq && b_has_uniq
+}
+
+fn is_entity_stop(w: &str) -> bool {
+    matches!(
+        w,
+        "the"
+            | "a"
+            | "an"
+            | "our"
+            | "my"
+            | "your"
+            | "this"
+            | "that"
+            | "any"
+            | "all"
+            | "old"
+            | "legacy"
+            | "previous"
+            | "using"
+            | "use"
+            | "with"
+            | "to"
+            | "for"
+            | "in"
+            | "on"
+            | "of"
+            | "and"
+            | "or"
+            | "not"
+            | "never"
+            | "always"
+            | "anymore"
+            | "instead"
+            | "now"
+            | "repo"
+            | "project"
+            | "here"
+            | "it"
+            | "them"
+    )
+}
+
+fn push_entity_phrase(out: &mut Vec<String>, frag: &str) {
+    let mut end = frag.len();
+    for stop in [
+        ",", ";", ".", "!", "?", " to ", " with ", " for ", " in ", " on ", " when ", " because ",
+        " anymore", " instead", " rather", " over ", " and ",
+    ] {
+        if let Some(p) = frag.find(stop) {
+            if p < end {
+                end = p;
+            }
+        }
+    }
+    let slice = frag[..end].trim();
+    let mut taken = 0usize;
+    for raw_w in slice.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_' && c != '.')
+    {
+        let w = raw_w
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .to_ascii_lowercase();
+        if w.len() < 2 || is_entity_stop(&w) {
+            continue;
+        }
+        if !out.contains(&w) {
+            out.push(w);
+        }
+        taken += 1;
+        if taken >= 2 {
+            break;
+        }
+    }
+}
+
+/// Extracts `(replaced_entities, has_global_ban)` explicitly named as deprecated/replaced in `text`.
+fn extract_replaced_entities(text: &str) -> (Vec<String>, bool) {
+    let low = text[..text.floor_char_boundary(text.len().min(1024))].to_ascii_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    let mut has_global_ban = false;
+
+    for pat in [
+        "instead of ",
+        "rather than ",
+        ", not ",
+        " - not ",
+        " \u{2014} not ",
+        " \u{2013} not ",
+    ] {
+        let mut pos = 0usize;
+        while let Some(idx) = low[pos..].find(pat) {
+            let start = pos + idx + pat.len();
+            push_entity_phrase(&mut out, &low[start..]);
+            pos = start;
+        }
+    }
+
+    // "prefer X over Y" / "use X over Y" / "choose X over Y"
+    if find_word_after(&low, "prefer", 0).is_some()
+        || find_word_after(&low, "choose", 0).is_some()
+        || find_word_after(&low, "pick", 0).is_some()
+    {
+        let mut pos = 0usize;
+        while let Some(idx) = find_word_after(&low, "over", pos) {
+            let start = idx + 4;
+            if start < low.len() {
+                push_entity_phrase(&mut out, low[start..].trim_start());
+            }
+            pos = start;
+        }
+    }
+
+    // "switch/migrate/move/change/transition/convert from <OLD> to <NEW>"
+    for verb in [
+        "switch",
+        "switched",
+        "switching",
+        "migrate",
+        "migrated",
+        "migrating",
+        "move",
+        "moved",
+        "moving",
+        "change",
+        "changed",
+        "transition",
+        "transitioned",
+        "convert",
+        "converted",
+    ] {
+        if let Some(vpos) = find_word_after(&low, verb, 0) {
+            if let Some(fpos) = find_word_after(&low, "from", vpos) {
+                if fpos <= vpos + 32 {
+                    let after_from = low[fpos + 4..].trim_start();
+                    if after_from.contains(" to ") {
+                        push_entity_phrase(&mut out, after_from);
+                    }
+                }
+            }
+        }
+    }
+
+    // "replace/replaced/replacing/swap/swapped <OLD> with/for <NEW>"
+    for verb in ["replace", "replaced", "replacing", "swap", "swapped", "swapping"] {
+        if let Some(vpos) = find_word_after(&low, verb, 0) {
+            let after_v = low[vpos + verb.len()..].trim_start();
+            if after_v.contains(" with ") || after_v.contains(" for ") {
+                push_entity_phrase(&mut out, after_v);
+            }
+        }
+    }
+
+    // Explicit ban/deprecation of <OLD>: "stop using <OLD>", "no longer use <OLD>", "deprecate <OLD>", "drop <OLD>"
+    for pat in [
+        "stop using ",
+        "stopped using ",
+        "no longer use ",
+        "no longer using ",
+        "don't use ",
+        "do not use ",
+        "never use ",
+        "deprecate ",
+        "deprecated ",
+        "drop ",
+        "dropped ",
+    ] {
+        let mut pos = 0usize;
+        while let Some(idx) = low[pos..].find(pat) {
+            let start = pos + idx + pat.len();
+            // For "don't/do not/never use", require an explicit temporal/replacement marker so ordinary
+            // prohibitions ("never use mocks") don't falsely act as global bans unless updating.
+            let is_strict_ban = matches!(
+                pat,
+                "stop using "
+                    | "stopped using "
+                    | "no longer use "
+                    | "no longer using "
+                    | "deprecate "
+                    | "deprecated "
+            ) || low.contains("anymore")
+                || low.contains("instead")
+                || low.contains("from now on");
+            if is_strict_ban {
+                let before_len = out.len();
+                push_entity_phrase(&mut out, &low[start..]);
+                if out.len() > before_len {
+                    has_global_ban = true;
+                }
+            }
+            pos = start;
+        }
+    }
+
+    (out, has_global_ban)
+}
+
+/// Returns the active/prescribed portion of `text` with rejected clauses
+/// (`instead of ...`, `rather than ...`, `, not ...`, `; never ...`, `stop using ...`) stripped out.
+fn extract_active_prescribed_text(text: &str) -> String {
+    let low = text[..text.floor_char_boundary(text.len().min(1024))].to_ascii_lowercase();
+    let mut active = low.clone();
+    for marker in [
+        "instead of ",
+        "rather than ",
+        ", not ",
+        " - not ",
+        " \u{2014} not ",
+        "; never ",
+        "; do not ",
+        "; don't ",
+    ] {
+        while let Some(idx) = active.find(marker) {
+            let tail = &active[idx + marker.len()..];
+            // Strip up to next preposition/clause boundary so trailing qualifiers stay, or clause end
+            let mut end_rel = tail.len();
+            for boundary in [".", ";", " for ", " in ", " on ", " when "] {
+                if let Some(p) = tail.find(boundary) {
+                    if p < end_rel {
+                        end_rel = p;
+                    }
+                }
+            }
+            let cut_end = idx + marker.len() + end_rel;
+            let mut next = String::with_capacity(active.len());
+            next.push_str(&active[..idx]);
+            next.push(' ');
+            next.push_str(&active[cut_end..]);
+            active = next;
+        }
+    }
+    active
+}
+
+fn text_has_explicit_update_cue(text: &str) -> bool {
+    let low = text[..text.floor_char_boundary(text.len().min(512))].to_ascii_lowercase();
+    const CUES: &[&str] = &[
+        "from now on",
+        "actually",
+        "going forward",
+        "starting now",
+        "effective immediately",
+        "update:",
+        "correction:",
+        "no longer",
+        "anymore",
+        "instead",
+        "switched to",
+        "changed to",
+        "migrated to",
+        "moved to",
+    ];
+    CUES.iter().any(|c| low.contains(c))
+}
+
+/// Safe semantic auto-supersede decision for auto-captured standing rules.
+///
+/// Design principle: **wrongly retiring a valid rule is WORSE than keeping a duplicate.**
+/// Coexisting rules (different scopes, disjoint temporal intervals, disjoint qualifiers,
+/// different components, or a scoped exception against a repo-wide rule) MUST BOTH SURVIVE.
+#[allow(clippy::too_many_arguments)]
+pub fn should_auto_supersede_captured_rule(
+    old_key: &str,
+    old_text: &str,
+    old_scope: &str,
+    old_vf: i64,
+    old_vu: i64,
+    new_key: &str,
+    new_text: &str,
+    new_scope: &str,
+    new_vf: i64,
+    new_vu: i64,
+) -> bool {
+    if crate::temporal::intervals_are_disjoint(old_vf, old_vu, new_vf, new_vu) {
+        return false;
+    }
+    if norm_scope_for_supersede(old_scope) != norm_scope_for_supersede(new_scope) {
+        return false;
+    }
+    if old_key == new_key || keys_should_autosupersede(old_key, new_key) {
+        return true;
+    }
+    if old_text.is_empty() || new_text.is_empty() {
+        return false;
+    }
+    if has_disjoint_qualifiers(old_text, new_text) {
+        return false;
+    }
+
+    let qual_old = extract_target_qualifiers(old_text);
+    let qual_new = extract_target_qualifiers(new_text);
+
+    // Veto Q1: A narrowly scoped exception ("Use bun for build scripts") must NEVER retire
+    // a broader repo-wide rule — unless every qualifier token in `qual_new` already appears
+    // as a stemmed word in `old_text` (e.g. "Always run tests with jest" vs
+    // "Switch from jest to vitest for running tests").
+    if qual_old.is_empty() && !qual_new.is_empty() {
+        let old_words: Vec<String> = old_text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .map(sup_stem_tok)
+            .filter(|w| w.len() >= 2)
+            .collect();
+        let all_already_in_old = qual_new.iter().all(|q| old_words.iter().any(|w| w == q));
+        if !all_already_in_old {
+            return false;
+        }
+    }
+    // Veto Q2: Two differently scoped rules ("for the web app" vs "for scripts", "unit tests" vs "e2e tests")
+    // MUST coexist!
+    if qualifiers_conflict(&qual_old, &qual_new) {
+        return false;
+    }
+
+    // Criterion A: Explicit replacement of an active prescribed entity in `old_text`
+    // (e.g., "use bun instead of pnpm", "switch from jest to vitest", "stop using pip; use uv").
+    let (replaced_ents, has_global_ban) = extract_replaced_entities(new_text);
+    if !replaced_ents.is_empty() {
+        // Veto Q3: A broad new rule can retire a narrowly scoped old rule ONLY via an explicit global ban
+        // (e.g., "Stop using pip; always use uv instead" retiring "Always use pip for Python packages").
+        let scope_compatible = qual_old.is_empty() || !qual_new.is_empty() || has_global_ban;
+        if scope_compatible {
+            let old_active = extract_active_prescribed_text(old_text);
+            let old_active_is_neg = text_has_neg_polarity(&old_active);
+            if !old_active_is_neg {
+                for ent in &replaced_ents {
+                    if sup_has_word(&old_active, ent) {
+                        return true;
+                    }
+                    let stemmed = sup_stem_tok(ent);
+                    if stemmed.len() >= 4 && sup_has_word(&old_active, &stemmed) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Criterion B: Explicit update/revision cue + compatible scope + high-confidence same-subject contradiction
+    // (handles numeric updates like "4 spaces -> 2 spaces", "30s -> 10s", and polarity flips "always -> never").
+    if text_has_explicit_update_cue(new_text) && qual_old.is_empty() == qual_new.is_empty() {
+        let ta = extract_subject_tokens(old_text);
+        let tb = extract_subject_tokens(new_text);
+        let shared = ta.iter().filter(|a| tb.iter().any(|b| b == *a)).count();
+        let min_len = ta.len().min(tb.len());
+        if shared >= 2 && min_len > 0 && shared * 2 >= min_len {
+            let (sc, _) = crate::contradict::contradict_score_pair_ex(
+                old_key, old_text, new_key, new_text, 0.0, None,
+            );
+            if sc >= 0.72 {
+                return true;
+            }
+        }
+    }
+
+    false
+}

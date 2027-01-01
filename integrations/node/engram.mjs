@@ -1,7 +1,7 @@
 /**
  * Zero-Dependency Node.js ES Module Wrapper + Live Stdio JSON-RPC 2.0 MCP Client for `.engram`.
  *
- * Requires Node.js >= 18. MIT License — zero npm packages.
+ * Requires Node.js >= 18. Apache-2.0 License — zero npm packages.
  */
 
 import { execFileSync, spawn } from "node:child_process";
@@ -27,7 +27,7 @@ function parseLastJson(stdout) {
 }
 
 export class EngramCLI {
-  constructor(binary = "engram") {
+  constructor(binary = "dotengram") {
     this.binary = binary;
   }
 
@@ -111,7 +111,7 @@ export class EngramCLI {
 }
 
 export class EngramMcpClient {
-  constructor(jsonlPath, cartPath, { binary = "engram", cwd = undefined, model = undefined } = {}) {
+  constructor(jsonlPath, cartPath, { binary = "dotengram", cwd = undefined, model = undefined } = {}) {
     const mcpArgs = ["mcp", String(jsonlPath), String(cartPath)];
     if (model) mcpArgs.push("--model", String(model));
     this._proc = spawn(binary, mcpArgs, {
@@ -139,7 +139,7 @@ export class EngramMcpClient {
     });
     this._proc.on("exit", (code) => {
       for (const { reject } of this._pending.values()) {
-        reject(new Error(`engram mcp exited prematurely (code=${code})`));
+        reject(new Error(`dotengram mcp exited prematurely (code=${code})`));
       }
       this._pending.clear();
     });
@@ -158,7 +158,7 @@ export class EngramMcpClient {
     return this.request("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
-      clientInfo: { name: "dotengram-node-sdk", version: "2.4.0" },
+      clientInfo: { name: "dotengram-node-sdk", version: "1.0.0" },
     });
   }
 
@@ -178,7 +178,7 @@ export class EngramMcpClient {
     const args = { prompt: String(prompt) };
     if (opts.asOf) args.as_of = String(opts.asOf);
     if (opts.scopeTags) args.scope_tags = String(opts.scopeTags);
-    return this.callTool("engram_enrich", args);
+    return this.callTool("dotengram_enrich", args);
   }
 
   remember(key, text, opts = {}) {
@@ -186,11 +186,11 @@ export class EngramMcpClient {
     if (opts.validFrom) args.valid_from = String(opts.validFrom);
     if (opts.validUntil) args.valid_until = String(opts.validUntil);
     if (opts.scopeTags) args.scope_tags = String(opts.scopeTags);
-    return this.callTool("engram_remember", args);
+    return this.callTool("dotengram_remember", args);
   }
 
   save(opts = {}) {
-    return this.callTool("engram_save", {
+    return this.callTool("dotengram_save", {
       slot: opts.slot || "latest",
       goal: opts.goal || "",
       active: opts.active || "",
@@ -199,7 +199,7 @@ export class EngramMcpClient {
   }
 
   resume(slot = "latest") {
-    return this.callTool("engram_resume", { slot: String(slot) });
+    return this.callTool("dotengram_resume", { slot: String(slot) });
   }
 
   close() {

@@ -123,19 +123,44 @@ pub fn cmd_doctor(
     let edir = cpath.parent().unwrap_or(repo_dir).to_owned();
     let apath = edir.join("audit.jsonl");
     let home=crate::os::home_dir().unwrap_or_default();
-    let configured = |file:&Path| fs::read_to_string(file).is_ok_and(|s|s.contains("engram") && s.contains("hook"));
+    let configured = |file:&Path| fs::read_to_string(file).is_ok_and(|s|s.contains("dotengram") && s.contains("hook"));
+    let configured_mcp = |file:&Path| fs::read_to_string(file).is_ok_and(|s|s.contains("dotengram") && s.contains("mcp"));
     let integrations = [
-        ("Claude Code",configured(&home.join(".claude/settings.json"))),
-        ("Codex",configured(&home.join(".codex/hooks.json")) || configured(&repo_dir.join(".codex/hooks.json"))),
+        ("Claude Code",configured(&home.join(".claude/settings.json")) || configured_mcp(&home.join(".claude.json"))),
+        ("Codex",configured(&home.join(".codex/hooks.json")) || configured(&repo_dir.join(".codex/hooks.json")) || configured_mcp(&home.join(".codex/config.toml"))),
         ("Gemini CLI",configured(&home.join(".gemini/settings.json"))),
         ("OpenCode",home.join(".config/opencode/plugins/dotengram/dotengram.js").is_file() && home.join(".config/opencode/plugins/dotengram/package.json").is_file()),
-        ("Cursor",fs::read_to_string(home.join(".cursor/mcp.json")).is_ok_and(|s|s.contains("engram") && s.contains("mcp"))),
+        ("Cursor",configured_mcp(&home.join(".cursor/mcp.json"))),
     ];
-    let personal=home.join(".engram/me.engram").is_file();
+    let personal=home.join(".dotengram/me.engram").is_file();
+    let (auto_save_source, auto_save_enabled) = crate::hook::auto_save_state();
+    let auto_save_status = crate::hook::auto_save_status_label();
+    let (handoff_source, handoff_enabled) = crate::handoff::handoff_state();
+    let handoff_status = crate::handoff::handoff_status_label();
+    let handoff_ready = handoff_enabled
+        && loc
+            .project_state_dir()
+            .and_then(|sd| crate::handoff::load_handoff(&sd))
+            .is_some_and(|h| {
+                let ttl = if h.ttl_secs > 0 {
+                    h.ttl_secs
+                } else {
+                    crate::handoff::DEFAULT_HANDOFF_TTL_SECS
+                };
+                crate::os::now_epoch() - h.updated_epoch <= ttl
+            });
+
+    let repo_engram = repo_dir.join(".dotengram");
+    let is_repo_edir = edir == repo_engram
+        || edir
+            .canonicalize()
+            .ok()
+            .zip(repo_engram.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b);
 
     let mut fixed_orphans = 0usize;
     let mut fixed_gitignore = false;
-    if do_fix && edir == repo_dir.join(".engram") {
+    if do_fix && is_repo_edir {
         fixed_orphans = clean_orphans(&edir);
         fixed_gitignore = repair_gitignore(&edir);
     }
@@ -151,21 +176,24 @@ pub fn cmd_doctor(
     let mut crt_slots = 0u32;
     let mut crt_kdim = 0usize;
     let mut crt_nfl = 0.0f32;
-    if let Ok(c) = Cartridge::load_file(cpath) {
+    let mut crt_model_fmt = "none";
+    let loaded_cart = Cartridge::load_file(cpath).ok();
+    if let Some(ref c) = loaded_cart {
         crt_ok = true;
         crt_v3 = c.is_v3;
         crt_slots = c.hdr.n_slots;
         crt_kdim = c.k_dim;
         crt_k_i8 = c.k_is_int8;
         crt_nfl = c.noise.noise_floor;
+        crt_model_fmt = c.model_format_str();
         if !c.is_v3 || !crt_nfl.is_finite() || crt_nfl < 0.0 {
             crt_ok = false;
             issues += 1;
-            rems.push("Recompile cartridge to CRT3+NFL1: engram compile .engram/blocks.jsonl .engram/project.engram");
+            rems.push("Recompile cartridge to CRT3+NFL1: dotengram compile .dotengram/blocks.jsonl .dotengram/project.engram");
         }
     } else {
         issues += 1;
-        rems.push("Missing or corrupt cartridge: run engram compile .engram/blocks.jsonl .engram/project.engram");
+        rems.push("Missing or corrupt cartridge: run dotengram compile .dotengram/blocks.jsonl .dotengram/project.engram");
     }
 
     // 2. SOC2 Audit
@@ -183,7 +211,7 @@ pub fn cmd_doctor(
         audit_err = avr.error_reason;
         if !audit_valid {
             issues += 1;
-            rems.push("Audit log chain broken: inspect tampered line via engram audit-verify .engram/audit.jsonl");
+            rems.push("Audit log chain broken: inspect tampered line via dotengram audit-verify .dotengram/audit.jsonl");
         }
     }
 
@@ -222,18 +250,18 @@ pub fn cmd_doctor(
     let (gi_ok, gi_usage, gi_arch) = check_gitignore(&edir);
     if usage_st < 0 {
         issues += 1;
-        rems.push("Corrupt .engram/usage.bin: delete and allow engram enrich to recreate cleanly");
+        rems.push("Corrupt .dotengram/usage.bin: delete and allow dotengram enrich to recreate cleanly");
     }
-    if !gi_ok && edir == repo_dir.join(".engram") {
+    if !gi_ok && is_repo_edir {
         warnings += 1;
-        rems.push("Update .engram/.gitignore to ignore usage.bin and archive.jsonl (run engram init)");
+        rems.push("Update .dotengram/.gitignore to ignore usage.bin and archive.jsonl (run dotengram init)");
     }
 
     // 5. Orphans
     let (orphan_cnt, first_orphan) = count_orphans(&edir);
     if orphan_cnt > 0 {
         warnings += 1;
-        rems.push("Orphan .tmp files found in .engram/: remove stale *.tmp files safely");
+        rems.push("Orphan .tmp files found in .dotengram/: remove stale *.tmp files safely");
     }
 
     // 6. Hygiene scan
@@ -307,7 +335,7 @@ pub fn cmd_doctor(
     }
     if hyg_dups > 0 || hyg_dead > 0 || hyg_conf > 0 {
         warnings += 1;
-        rems.push("Run engram hygiene .engram/blocks.jsonl .engram/project.engram --auto to clean duplicates/conflicts");
+        rems.push("Run dotengram hygiene .dotengram/blocks.jsonl .dotengram/project.engram --auto to clean duplicates/conflicts");
     }
 
     // 7. Model header check
@@ -330,37 +358,65 @@ pub fn cmd_doctor(
             model_valid = false;
             model_fmt = "invalid";
             issues += 1;
-            rems.push("Model header corrupt or unreadable: re-download via engram model pull");
+            rems.push("Model header corrupt or unreadable: re-download via dotengram model pull");
         }
     }
 
     // Probe the same search engine with a live slot. Never capture or print its text.
     let model = eff_model.as_deref().and_then(|p| crate::egb::BertModel::load_file(p).ok());
     if model_checked && model_valid && model.is_none() {
-        model_valid=false;
-        issues+=1;
+        model_valid = false;
+        issues += 1;
         rems.push("Could not load the model");
     }
-    let mut probe="empty";
-    if let Ok(cart)=Cartridge::load_file(cpath) {
-        let qf=crate::temporal::QueryFilter::init(None,None,true).unwrap();
-        for i in (0..cart.n_slots()).filter(|&i|cart.slot_meta(i).alive!=0).take(3) {
-            probe="miss";
-            if let Ok((hits,_))=crate::retrieval::cart_search_long_prompt(&cart,model.as_ref(),None,cart.slot_text(i),0,0,Some(&qf),8,true) {
-                if hits.ids[..hits.n].contains(&(i as i32)) { probe="ok"; break; }
+    let mut model_match = true;
+    if let (Some(ref cart), Some(ref bm)) = (&loaded_cart, &model) {
+        if cart.has_model_meta && cart.k_dim > 0 && !cart.matches_model(bm) {
+            model_match = false;
+            issues += 1;
+            rems.push("Cartridge embeddings were compiled with a different model; recompile or run dotengram model use <model>");
+        }
+    }
+    let mut probe = "empty";
+    if let Some(ref cart) = loaded_cart {
+        let qf = crate::temporal::QueryFilter::init(None, None, true).unwrap();
+        for i in (0..cart.n_slots()).filter(|&i| cart.slot_meta(i).alive != 0).take(3) {
+            probe = "miss";
+            if let Ok((hits, _)) = crate::retrieval::cart_search_long_prompt(cart, model.as_ref(), None, cart.slot_text(i), 0, 0, Some(&qf), 8, true) {
+                if hits.ids[..hits.n].contains(&(i as i32)) { probe = "ok"; break; }
             }
         }
-    } else {probe="unavailable";}
-    if probe=="miss" {issues+=1;rems.push("No matching slot in retrieval probe. Check model and validity dates.");}
-    if loc.candidate.is_some() {warnings+=1;rems.push("Inspect the project cartridge before approving it with engram mount");}
+    } else {
+        probe = "unavailable";
+    }
+    if probe == "miss" {
+        issues += 1;
+        rems.push("No matching slot in retrieval probe. Check model and validity dates.");
+    }
+    if loc.candidate.is_some() {
+        warnings += 1;
+        rems.push("Inspect the project cartridge before approving it with dotengram mount");
+    }
     let healthy = issues == 0 && warnings == 0;
     let ms = now_ms() - t0;
 
     if as_json {
         let out = serde_json::json!({
             "cmd": "doctor",
-            "selection":loc.kind, "cartridge":cpath, "candidate":loc.candidate, "personal":personal,
-            "retrieval":probe, "configured":integrations.into_iter().collect::<std::collections::BTreeMap<_,_>>(),
+            "selection": loc.kind,
+            "cartridge": cpath,
+            "candidate": loc.candidate,
+            "personal": personal,
+            "auto_save": auto_save_status,
+            "auto_save_enabled": auto_save_enabled,
+            "auto_save_source": auto_save_source,
+            "handoff": handoff_status,
+            "handoff_enabled": handoff_enabled,
+            "handoff_source": handoff_source,
+            "handoff_ready": handoff_ready,
+            "retrieval": probe,
+            "model_match": model_match,
+            "configured": integrations.into_iter().collect::<std::collections::BTreeMap<_,_>>(),
             "healthy": healthy,
             "issues": issues,
             "warnings": warnings,
@@ -370,7 +426,8 @@ pub fn cmd_doctor(
             "wall_ms": ms,
             "crt3": {
                 "ok": crt_ok, "is_v3": crt_v3, "n_slots": crt_slots,
-                "k_dim": crt_kdim, "k_int8": crt_k_i8, "noise_floor": crt_nfl
+                "k_dim": crt_kdim, "k_int8": crt_k_i8, "noise_floor": crt_nfl,
+                "model_format": crt_model_fmt
             },
             "audit": {
                 "present": audit_present, "valid": audit_valid, "entries": audit_entries,
@@ -388,6 +445,7 @@ pub fn cmd_doctor(
             },
             "model": {
                 "checked": model_checked, "valid": model_valid, "format": model_fmt,
+                "cartridge_format": crt_model_fmt, "model_match": model_match,
                 "dim": m_dim, "layers": m_layers, "embed_bits": m_eb, "linear_bits": m_lb
             },
             "remediations": rems,
@@ -395,14 +453,22 @@ pub fn cmd_doctor(
         println!("{}", out);
     } else {
         println!(
-            "engram doctor ({}, {:.2} ms) \u{2014} {} (issues={}, warnings={})",
+            "dotengram doctor ({}, {:.2} ms) \u{2014} {} (issues={}, warnings={})",
             repo_dir.display(),
             ms,
             if healthy { "HEALTHY" } else { "NEEDS ATTENTION" },
             issues,
             warnings
         );
-        println!("  Memory ({}) {} · retrieval {} · personal {}",loc.kind,cpath.display(),probe,if personal {"ready"} else {"missing"});
+        println!(
+            "  Memory ({}) {} · retrieval {} · personal {} · auto-save {} · auto-handoff {}",
+            loc.kind,
+            cpath.display(),
+            probe,
+            if personal { "ready" } else { "missing" },
+            auto_save_status,
+            handoff_status
+        );
         if let Some(path)=loc.candidate {println!("  Pending approval {}",path.display());}
         for (name,found) in integrations { println!("  {name}  {}",if found {"configured"} else {"not detected"}); }
         println!(
@@ -434,7 +500,7 @@ pub fn cmd_doctor(
             if usage_st >= 0 { "OK" } else { "CORRUPT" },
             if gi_ok {
                 "OK"
-            } else if edir == repo_dir.join(".engram") {
+            } else if is_repo_edir {
                 "WARN"
             } else {
                 "skipped"
@@ -446,16 +512,18 @@ pub fn cmd_doctor(
             hyg_dups, hyg_dead, hyg_conf
         );
         println!(
-            "  [7] Model:      {} ({}, dim={})",
+            "  [7] Model:      {} ({}, dim={}, cart={}, match={})",
             if !model_checked {
                 "skipped"
-            } else if model_valid {
+            } else if model_valid && model_match {
                 "OK"
             } else {
                 "FAIL"
             },
             model_fmt,
-            m_dim
+            m_dim,
+            crt_model_fmt,
+            if model_match { "yes" } else { "MISMATCH" }
         );
         for r in &rems {
             println!("  -> Fix: {}", r);

@@ -1,20 +1,20 @@
-# Contributing to DotEngram (`engram`)
+# Contributing to DotEngram (`dotengram`)
 
 Thank you for helping keep **`.engram`** fast, portable, and rock-solid!
 
 - **Website:** [https://dotengram.com](https://dotengram.com)
-- **Repository:** [https://github.com/DotEngram/engram](https://github.com/DotEngram/engram)
-- **Models:** [`DotEngram/engram-1`](https://huggingface.co/DotEngram/engram-1) (`EGB1`) · [`DotEngram/engram-1-multilingual`](https://huggingface.co/DotEngram/engram-1-multilingual) (`EGB2`)
+- **Repository:** [https://github.com/DotEngram/dotengram](https://github.com/DotEngram/dotengram)
+- **Models:** [`DotEngram/dotengram-1`](https://huggingface.co/DotEngram/dotengram-1) (`EGB1`) · [`DotEngram/dotengram-1-multilingual`](https://huggingface.co/DotEngram/dotengram-1-multilingual) (`EGB2`)
 - **Contact / Security:** `dev@dotengram.com` (see [SECURITY.md](SECURITY.md) for private vulnerability disclosure)
 
 ---
 
 ## Core Engineering Principles
 
-1. **Single Self-Contained Rust Binary:** `engram` compiles via `cargo build --release` (fat LTO, stripped) to a single portable native binary with zero external runtime dependencies — no Python, no daemon, no OpenSSL, no external ML runtime.
+1. **Single Self-Contained Rust Binary:** `dotengram` compiles via `cargo build --release` (fat LTO, stripped) to a single portable native binary with zero external runtime dependencies — no Python, no daemon, no OpenSSL, no external ML runtime.
 2. **Strict Portability & Safety Across Linux, macOS (Apple Silicon), and Windows:** Runtime CPU feature dispatch (`AVX2`/`FMA`/`F16C` on x86_64 with full scalar fallback), memory-safe Rust core, zero clippy warnings (`cargo clippy --all-targets -- -D warnings`).
 3. **Fail-Closed & Zero Leaks:** Every parser (cartridges, `.docx`/`.pdf`/`.ipynb`, MCP JSON-RPC, CLI flags, Ed25519 keys, SOC2 audit logs) must reject malformed or ambiguous inputs cleanly with `0` leaked bytes and `0` corrupt writes.
-4. **MIT Open Core Forever:** Everything in this repository stays MIT-licensed with no telemetry, paywalls, or usage caps (see [OPEN_CORE.md](OPEN_CORE.md)).
+4. **Apache-2.0 Open Core Forever:** Everything in this repository stays Apache-2.0-licensed (with an explicit patent grant and trademark protection) with no telemetry, paywalls, or usage caps (see [OPEN_CORE.md](OPEN_CORE.md)).
 
 ---
 

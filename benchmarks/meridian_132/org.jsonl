@@ -1,0 +1,3 @@
+{"key":"org.tls","text":"[LOCKED:1] Production API TLS certificate verification must always be enabled.","version":1,"alive":1,"source_file":"global.md"}
+{"key":"org.log","text":"[LOCKED:1] Customer PII must never appear in application logs.","version":1,"alive":1,"source_file":"global.md"}
+{"key":"org.expense","text":"[LOCKED:1] Falcon expense reports require two approvers.","version":1,"alive":1,"source_file":"global.md"}

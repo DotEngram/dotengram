@@ -7,7 +7,7 @@ if ! command -v engram >/dev/null 2>&1; then
   exit 0
 fi
 
-if [ ! -d ".engram" ]; then
+if [ ! -d ".dotengram" ]; then
   exit 0
 fi
 
@@ -16,4 +16,4 @@ if [ -z "$CHANGED" ]; then
   exit 0
 fi
 
-engram map . .engram/blocks.jsonl --changed-files "$CHANGED" --compile .engram/project.engram >/dev/null 2>&1 || true
+dotengram map . .dotengram/blocks.jsonl --changed-files "$CHANGED" --compile .dotengram/project.engram >/dev/null 2>&1 || true

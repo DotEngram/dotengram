@@ -1,12 +1,12 @@
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::audit::audit_auto_log;
-use crate::egb::BertModel;
+use crate::egb::{model_file_fingerprint, BertModel};
 use crate::hash::sha256_file_hex;
-use crate::os::{home_dir, now_ms};
+use crate::os::{home_dir, now_ms, write_atomic_durable, FileLock};
 
 pub const ENGRAM_VERSION_STR: &str = "1.0.0";
 
@@ -41,16 +41,16 @@ pub const MODEL_CATALOG: &[ModelSpec] = &[
         wi_filename: "engram-1-multilingual.wi.bin",
         wi_url: "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/engram-1-multilingual.wi.bin",
         wi_sha256: "d1c4f1ef032ced8909726e216da855f149f2c67d1d274fdc2a1e941f3486336a",
-        desc: "14-Language local model incl. EN/ZH/HI/Hinglish/ES/DE/FR/RO/JA/PT/AR (67.8 MiB, CPU-only)",
+        desc: "14-language local model (EN, ZH-CN/ZH-TW, HI/Hinglish, TA, BN, TE, ES, DE, FR, RO, JA, PT, AR; 67.8 MiB, CPU-only)",
     },
 ];
 
-/// Display mode: ENGRAM_VISIBILITY or ENGRAM_DISPLAY = none|compact|expanded (default: compact = 1)
+/// Display mode: DOTENGRAM_VISIBILITY or DOTENGRAM_DISPLAY = none|compact|expanded (default: compact = 1)
 pub fn get_display_mode() -> i32 {
-    let v = std::env::var("ENGRAM_VISIBILITY")
+    let v = std::env::var("DOTENGRAM_VISIBILITY")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| std::env::var("ENGRAM_DISPLAY").ok().filter(|s| !s.is_empty()));
+        .or_else(|| std::env::var("DOTENGRAM_DISPLAY").ok().filter(|s| !s.is_empty()));
     let Some(s) = v else {
         return 1;
     };
@@ -96,13 +96,59 @@ pub fn format_preview_line(src: &str, max_chars: usize) -> String {
     out
 }
 
+pub fn active_model_pref_path() -> Option<PathBuf> {
+    Some(home_dir()?.join(".dotengram").join("active_model"))
+}
+
+pub fn read_active_model_pref() -> Option<String> {
+    let p = active_model_pref_path()?;
+    let raw = std::fs::read_to_string(p).ok()?;
+    let name = raw.trim();
+    if MODEL_CATALOG.iter().any(|m| m.name == name) {
+        Some(name.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn write_active_model_pref(name: &str) -> io::Result<()> {
+    let p = active_model_pref_path()
+        .ok_or_else(|| io::Error::other("no home directory"))?;
+    if name == "auto" {
+        match std::fs::remove_file(&p) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    } else {
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        write_atomic_durable(&p, format!("{}\n", name).as_bytes())
+    }
+}
+
+fn recompile_personal_me_if_exists(model_path: Option<&Path>) -> bool {
+    let Some(home) = home_dir() else {
+        return false;
+    };
+    let base = home.join(".dotengram");
+    let me_j = base.join("me.jsonl");
+    if !me_j.is_file() {
+        return false;
+    }
+    let me_c = base.join("me.engram");
+    let _lock = FileLock::open(&base.join("personal.lock"), true, false).ok();
+    crate::cartridge::compile_jsonl_preserving_model(&me_j, &me_c, model_path).is_ok()
+}
+
 pub fn find_default_model_path() -> Option<PathBuf> {
-    if let Ok(no_m) = std::env::var("ENGRAM_NO_MODEL") {
+    if let Ok(no_m) = std::env::var("DOTENGRAM_NO_MODEL") {
         if no_m == "1" || no_m.eq_ignore_ascii_case("true") {
             return None;
         }
     }
-    if let Ok(env_m) = std::env::var("ENGRAM_MODEL") {
+    if let Ok(env_m) = std::env::var("DOTENGRAM_MODEL") {
         if !env_m.is_empty() {
             let p = PathBuf::from(&env_m);
             if p.is_file() {
@@ -111,13 +157,60 @@ pub fn find_default_model_path() -> Option<PathBuf> {
         }
     }
     let home = home_dir()?;
+    let models_dir = home.join(".dotengram").join("models");
+    if let Some(pref) = read_active_model_pref() {
+        if let Some(spec) = MODEL_CATALOG.iter().find(|m| m.name == pref) {
+            let p = models_dir.join(spec.filename);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
     for cand in [
         "engram-1-multilingual.engram.model",
         "engram-1.engram.model",
     ] {
-        let p = home.join(".engram").join("models").join(cand);
+        let p = models_dir.join(cand);
         if p.is_file() {
             return Some(p);
+        }
+    }
+    None
+}
+
+/// Scan `~/.dotengram/models/` in < 0.2 ms for an installed model matching a cartridge's MDL1
+/// `(model_magic, model_sha256)` fingerprint (used for read-only mounted cartridges).
+pub fn find_matching_installed_model(magic: u32, fp: &[u8; 32]) -> Option<PathBuf> {
+    let models_dir = home_dir()?.join(".dotengram").join("models");
+    let mut cands: Vec<PathBuf> = MODEL_CATALOG
+        .iter()
+        .map(|m| models_dir.join(m.filename))
+        .filter(|p| p.is_file())
+        .collect();
+    if let Ok(rd) = std::fs::read_dir(&models_dir) {
+        let mut extras: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && !cands.contains(p)
+                    && p.file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| {
+                            n.ends_with(".engram.model")
+                                || n.ends_with(".egb1")
+                                || n.ends_with(".egb2")
+                        })
+            })
+            .collect();
+        extras.sort();
+        cands.extend(extras);
+    }
+    for p in cands {
+        if let Some((m, f)) = model_file_fingerprint(&p) {
+            if m == magic && (fp == &[0u8; 32] || &f == fp) {
+                return Some(p);
+            }
         }
     }
     None
@@ -146,11 +239,11 @@ pub fn find_sibling_wi_head(model_path: &Path) -> Option<PathBuf> {
 
 pub fn resolve_personal_me() -> Option<(PathBuf, PathBuf)> {
     let home = home_dir()?;
-    let me_c = home.join(".engram").join("me.engram");
+    let me_c = home.join(".dotengram").join("me.engram");
     if !me_c.is_file() {
         return None;
     }
-    let me_j = home.join(".engram").join("me.jsonl");
+    let me_j = home.join(".dotengram").join("me.jsonl");
     Some((me_j, me_c))
 }
 
@@ -199,7 +292,7 @@ fn download_http(url: &str, dst_tmp: &Path) -> bool {
 
 pub fn cmd_model(args: &[String]) -> i32 {
     if args.is_empty() {
-        eprintln!("Usage: engram model <list|info|verify|pull> ...");
+        eprintln!("Usage: dotengram model <list|info|verify|pull|use> ...");
         return 1;
     }
     match args[0].as_str() {
@@ -296,7 +389,7 @@ pub fn cmd_model(args: &[String]) -> i32 {
                 }
             }
             let Some(fp) = fpath else {
-                eprintln!("Usage: engram model verify <file> [--sha256 <64-hex>]");
+                eprintln!("Usage: dotengram model verify <file> [--sha256 <64-hex>]");
                 return 1;
             };
             let p = Path::new(fp);
@@ -313,13 +406,18 @@ pub fn cmd_model(args: &[String]) -> i32 {
             };
             let exp = exp_hex.or_else(|| {
                 let fname = p.file_name().and_then(|s| s.to_str())?;
-                MODEL_CATALOG
-                    .iter()
-                    .find(|m| m.filename == fname)
-                    .map(|m| m.default_sha256)
+                MODEL_CATALOG.iter().find_map(|m| {
+                    if m.filename == fname {
+                        Some(m.default_sha256)
+                    } else if m.wi_filename == fname {
+                        Some(m.wi_sha256)
+                    } else {
+                        None
+                    }
+                })
             });
             let Some(exp_s) = exp else {
-                eprintln!("Usage: engram model verify <file> --sha256 <64-hex>");
+                eprintln!("Usage: dotengram model verify <file> --sha256 <64-hex>");
                 return 1;
             };
             let ok = sha256_eq_ci(&actual, exp_s);
@@ -337,7 +435,7 @@ pub fn cmd_model(args: &[String]) -> i32 {
         "pull" => {
             let t0 = now_ms();
             if args.len() < 2 {
-                eprintln!("Usage: engram model pull <engram-1|engram-1-multilingual> [--url <base_url>] [--dest <dir>] [--sha256 <64-hex>]");
+                eprintln!("Usage: dotengram model pull <engram-1|engram-1-multilingual> [--url <base_url>] [--dest <dir>] [--sha256 <64-hex>]");
                 return 1;
             }
             let mname = &args[1];
@@ -359,11 +457,11 @@ pub fn cmd_model(args: &[String]) -> i32 {
                     i += 1;
                 }
             }
-            let dest = dest_dir.unwrap_or_else(|| {
-                home_dir()
-                    .map(|h| h.join(".engram").join("models"))
-                    .unwrap_or_else(|| PathBuf::from("."))
-            });
+            let default_dest = home_dir()
+                .map(|h| h.join(".dotengram").join("models"))
+                .unwrap_or_else(|| PathBuf::from("."));
+            let is_default_dest = dest_dir.as_ref().is_none_or(|d| d == &default_dest);
+            let dest = dest_dir.unwrap_or(default_dest);
             let Some(spec) = MODEL_CATALOG.iter().find(|m| m.name == mname.as_str()) else {
                 eprintln!(
                     "model pull: unknown model '{}' (expected 'engram-1' or 'engram-1-multilingual')",
@@ -428,7 +526,6 @@ pub fn cmd_model(args: &[String]) -> i32 {
                 &actual,
             );
 
-            let mut wi_pulled = false;
             let wi_url = if let Some(bu) = base_url {
                 format!("{}/{}", bu.trim_end_matches('/'), spec.wi_filename)
             } else {
@@ -436,17 +533,56 @@ pub fn cmd_model(args: &[String]) -> i32 {
             };
             let wi_tmp = dest.join(format!(".engram_wi_{}.tmp", pid));
             let wi_final = dest.join(spec.wi_filename);
-            if download_http(&wi_url, &wi_tmp) {
-                let wi_act = sha256_file_hex(&wi_tmp).unwrap_or_default();
-                if sha256_eq_ci(&wi_act, spec.wi_sha256)
-                    && std::fs::rename(&wi_tmp, &wi_final).is_ok()
-                {
-                    wi_pulled = true;
-                } else {
-                    let _ = std::fs::remove_file(&wi_tmp);
-                }
-            } else {
+            if !download_http(&wi_url, &wi_tmp) {
                 let _ = std::fs::remove_file(&wi_tmp);
+                let _ = std::fs::remove_file(&wi_final);
+                let out = serde_json::json!({
+                    "cmd": "model-pull",
+                    "model": mname,
+                    "ok": false,
+                    "error": "wi_head_download_failed",
+                    "path": final_path.display().to_string(),
+                    "wi_head_pulled": false,
+                    "wall_ms": (now_ms() - t0),
+                });
+                println!("{}", out);
+                return 2;
+            }
+            let wi_act = sha256_file_hex(&wi_tmp).unwrap_or_default();
+            if !sha256_eq_ci(&wi_act, spec.wi_sha256) {
+                let _ = std::fs::remove_file(&wi_tmp);
+                let _ = std::fs::remove_file(&wi_final);
+                audit_auto_log(
+                    &wi_final,
+                    "model_pull_wi_hash_mismatch",
+                    &wi_final.display().to_string(),
+                    &wi_act,
+                );
+                let out = serde_json::json!({
+                    "cmd": "model-pull",
+                    "model": mname,
+                    "ok": false,
+                    "error": "wi_head_sha256_mismatch",
+                    "expected_sha256": spec.wi_sha256,
+                    "actual_sha256": wi_act,
+                    "temp_deleted": true,
+                    "wi_head_pulled": false,
+                    "wall_ms": (now_ms() - t0),
+                });
+                println!("{}", out);
+                return 3;
+            }
+            if std::fs::rename(&wi_tmp, &wi_final).is_err() {
+                let _ = std::fs::remove_file(&wi_tmp);
+                let _ = std::fs::remove_file(&wi_final);
+                return 1;
+            }
+
+            let mut active_set = false;
+            let mut recompiled_personal = false;
+            if is_default_dest {
+                active_set = write_active_model_pref(spec.name).is_ok();
+                recompiled_personal = recompile_personal_me_if_exists(Some(&final_path));
             }
             let out = serde_json::json!({
                 "cmd": "model-pull",
@@ -455,14 +591,100 @@ pub fn cmd_model(args: &[String]) -> i32 {
                 "path": final_path.display().to_string(),
                 "bytes": fsz,
                 "verified_sha256": actual,
-                "wi_head_pulled": wi_pulled,
+                "wi_head_pulled": true,
+                "active_model_set": active_set,
+                "recompiled_personal": recompiled_personal,
+                "wall_ms": (now_ms() - t0),
+            });
+            println!("{}", out);
+            0
+        }
+        "use" => {
+            let t0 = now_ms();
+            if args.len() < 2 {
+                eprintln!("Usage: dotengram model use <engram-1|engram-1-multilingual|auto>");
+                return 1;
+            }
+            let choice = args[1].as_str();
+            if choice == "auto" {
+                if let Err(e) = write_active_model_pref("auto") {
+                    let out = serde_json::json!({
+                        "cmd": "model-use",
+                        "ok": false,
+                        "error": e.to_string(),
+                        "wall_ms": (now_ms() - t0),
+                    });
+                    println!("{}", out);
+                    return 1;
+                }
+                let eff = find_default_model_path();
+                let recompiled = recompile_personal_me_if_exists(eff.as_deref());
+                let out = serde_json::json!({
+                    "cmd": "model-use",
+                    "ok": true,
+                    "active_model": "auto",
+                    "path": eff.map(|p| p.display().to_string()),
+                    "recompiled_personal": recompiled,
+                    "wall_ms": (now_ms() - t0),
+                });
+                println!("{}", out);
+                return 0;
+            }
+            let Some(spec) = MODEL_CATALOG.iter().find(|m| m.name == choice) else {
+                eprintln!(
+                    "model use: unknown model '{}' (expected 'engram-1', 'engram-1-multilingual', or 'auto')",
+                    choice
+                );
+                return 1;
+            };
+            let Some(home) = home_dir() else {
+                let out = serde_json::json!({
+                    "cmd": "model-use",
+                    "ok": false,
+                    "error": "no_home_directory",
+                    "wall_ms": (now_ms() - t0),
+                });
+                println!("{}", out);
+                return 1;
+            };
+            let mpath = home.join(".dotengram").join("models").join(spec.filename);
+            if !mpath.is_file() {
+                let out = serde_json::json!({
+                    "cmd": "model-use",
+                    "ok": false,
+                    "model": choice,
+                    "error": "model_not_installed",
+                    "path": mpath.display().to_string(),
+                    "hint": format!("Run: dotengram model pull {}", choice),
+                    "wall_ms": (now_ms() - t0),
+                });
+                println!("{}", out);
+                return 1;
+            }
+            if let Err(e) = write_active_model_pref(spec.name) {
+                let out = serde_json::json!({
+                    "cmd": "model-use",
+                    "ok": false,
+                    "error": e.to_string(),
+                    "wall_ms": (now_ms() - t0),
+                });
+                println!("{}", out);
+                return 1;
+            }
+            let recompiled = recompile_personal_me_if_exists(Some(&mpath));
+            let out = serde_json::json!({
+                "cmd": "model-use",
+                "ok": true,
+                "active_model": spec.name,
+                "path": mpath.display().to_string(),
+                "recompiled_personal": recompiled,
                 "wall_ms": (now_ms() - t0),
             });
             println!("{}", out);
             0
         }
         other => {
-            eprintln!("model: unknown subcommand '{}' (expected list|info|verify|pull)", other);
+            eprintln!("model: unknown subcommand '{}' (expected list|info|verify|pull|use)", other);
             1
         }
     }

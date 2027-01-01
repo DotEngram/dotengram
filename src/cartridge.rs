@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 
 use crate::audit::{audit_auto_log, ed25519_read_hex_file, ed25519_verify};
 use crate::contradict::{find_potential_conflicts, kvec_encode_text_det};
-use crate::egb::{BertModel, BertScratch};
-use crate::hash::{fnv1a_64, sha256_file_bytes, sha256_hex};
+use crate::egb::{BertModel, BertScratch, MAGIC_BERT_EGB1, MAGIC_BERT_EGB2};
+use crate::hash::{fnv1a_64, sha256_file_bytes, sha256_hex, to_hex_lower};
 use crate::model_mgr::find_default_model_path;
 use crate::norm::{extract_explicit_ids, norm_extract, utf8_fold};
 use crate::os::{gen_publish, now_epoch, now_ms, write_atomic_durable};
@@ -23,6 +23,7 @@ pub const MAGIC_CART: u32 = 0x4352_5432; // "CRT2"
 pub const MAGIC_CART_V3: u32 = 0x4352_5433; // "CRT3"
 pub const MAGIC_NFL1: u32 = 0x4E46_4C31; // "NFL1"
 pub const MAGIC_PRV1: u32 = 0x5052_5631; // "PRV1"
+pub const MAGIC_MDL1: u32 = u32::from_le_bytes(*b"MDL1"); // "MDL1" (40-byte model trailer)
 pub const MAGIC_KVC2: u32 = 0x4B56_4332; // "KVC2"
 pub const PROJ_DIM_INT8_FLAG: u32 = 0x8000_0000;
 pub const PROJ_DIM_MASK: u32 = 0x0000_FFFF;
@@ -276,6 +277,9 @@ pub struct Cartridge {
     prv_off: Option<usize>,
     prv_str_off: Option<usize>,
     prv_str_len: usize,
+    pub model_magic: u32,
+    pub model_sha256: [u8; 32],
+    pub has_model_meta: bool,
     #[cfg(target_arch = "x86_64")]
     has_avx2_fma: bool,
 }
@@ -428,7 +432,18 @@ impl Cartridge {
                 prv_off = Some(entries_start);
                 prv_str_off = Some(str_start);
                 prv_str_len = ps;
+                tail_pos = str_start + ps;
             }
+        }
+
+        // Read optional MDL1 model-identity trailer (40 bytes: b"MDL1" + u32 magic + [u8; 32] fingerprint)
+        let mut model_magic = 0u32;
+        let mut model_sha256 = [0u8; 32];
+        let mut has_model_meta = false;
+        if b.len() >= tail_pos + 40 && u32_at(tail_pos) == MAGIC_MDL1 {
+            model_magic = u32_at(tail_pos + 4);
+            model_sha256.copy_from_slice(&b[tail_pos + 8..tail_pos + 40]);
+            has_model_meta = true;
         }
 
         #[cfg(target_arch = "x86_64")]
@@ -451,9 +466,43 @@ impl Cartridge {
             prv_off,
             prv_str_off,
             prv_str_len,
+            model_magic,
+            model_sha256,
+            has_model_meta,
             #[cfg(target_arch = "x86_64")]
             has_avx2_fma,
         })
+    }
+
+    #[inline]
+    pub fn model_format_str(&self) -> &'static str {
+        if !self.has_model_meta {
+            return "none";
+        }
+        match self.model_magic {
+            MAGIC_BERT_EGB1 => "EGB1",
+            MAGIC_BERT_EGB2 => "EGB2",
+            _ => "none",
+        }
+    }
+
+    #[inline]
+    pub fn matches_model(&self, bm: &BertModel) -> bool {
+        self.matches_model_fingerprint(bm.hdr.magic, &bm.fingerprint)
+    }
+
+    #[inline]
+    pub fn matches_model_fingerprint(&self, magic: u32, fp: &[u8; 32]) -> bool {
+        if !self.has_model_meta || self.k_dim == 0 {
+            return true;
+        }
+        if self.model_magic != magic {
+            return false;
+        }
+        if self.model_sha256 != [0u8; 32] && &self.model_sha256 != fp {
+            return false;
+        }
+        true
     }
 
     #[inline]
@@ -1405,7 +1454,8 @@ pub fn compile_jsonl_ex(
     } else {
         0
     };
-    let tot_sz = hdr_sz + meta_sz + k_sz + term_sz + post_sz + str_tot + nfl_sz + prv_sz;
+    let mdl_sz = if compile_bm.is_some() { 40usize } else { 0 };
+    let tot_sz = hdr_sz + meta_sz + k_sz + term_sz + post_sz + str_tot + nfl_sz + prv_sz + mdl_sz;
 
     let mut blob = vec![0u8; tot_sz];
 
@@ -1429,7 +1479,10 @@ pub fn compile_jsonl_ex(
         let pdim = proj_dim as usize;
         let mut kvc = kvec_cache_path.map(|p| KvecCache::load(p, proj_dim));
         let model_sha = if kvc.is_some() {
-            egb_model_path.and_then(|mp| sha256_file_bytes(mp).ok())
+            compile_bm
+                .as_ref()
+                .map(|bm| bm.fingerprint)
+                .or_else(|| egb_model_path.and_then(|mp| sha256_file_bytes(mp).ok()))
         } else {
             None
         };
@@ -1787,6 +1840,14 @@ pub fn compile_jsonl_ex(
         }
     }
 
+    // Optional MDL1 model-identity trailer (40 bytes: b"MDL1" + u32 model_magic + 32-byte fingerprint)
+    if let Some(ref bm) = compile_bm {
+        let mbase = nfl_base + nfl_sz + prv_sz;
+        blob[mbase..mbase + 4].copy_from_slice(&MAGIC_MDL1.to_le_bytes());
+        blob[mbase + 4..mbase + 8].copy_from_slice(&bm.hdr.magic.to_le_bytes());
+        blob[mbase + 8..mbase + 40].copy_from_slice(&bm.fingerprint);
+    }
+
     write_atomic_durable(out_cart, &blob)
         .map_err(|e| format!("compile: write {}: {}", out_cart.display(), e))?;
 
@@ -1905,7 +1966,7 @@ pub fn compile_jsonl_preserving_model(
 }
 
 // =========================================================================
-// Forensic GDPR Hard-Delete (`engram forget <cart.engram> <slot_id>`)
+// Forensic GDPR Hard-Delete (`dotengram forget <cart.engram> <slot_id>`)
 // =========================================================================
 
 pub struct ForgetSlotResult {
@@ -2240,8 +2301,9 @@ pub fn cmd_inspect(
 
     let wall_ms = now_ms() - t0;
     let fmt = if cart.is_v3 { "CRT3" } else { "CRT2" };
+    let model_fmt = cart.model_format_str();
     if json_mode {
-        let out = serde_json::json!({
+        let mut out = serde_json::json!({
             "cmd": "inspect",
             "ok": true,
             "path": cart_path.display().to_string(),
@@ -2257,6 +2319,7 @@ pub fn cmd_inspect(
             "postings": cart.hdr.n_postings,
             "proj_dim": cart.k_dim,
             "kvec_quant": if cart.k_dim == 0 { "none" } else if cart.k_is_int8 { "int8" } else { "fp32" },
+            "model_format": model_fmt,
             "noise_floor": cart.noise.noise_floor,
             "max_version": max_ver,
             "suspicious_rules": suspicious,
@@ -2265,10 +2328,16 @@ pub fn cmd_inspect(
             "ed25519_valid": sig_valid,
             "wall_ms": wall_ms,
         });
+        if cart.has_model_meta {
+            out.as_object_mut().unwrap().insert(
+                "model_sha256".into(),
+                serde_json::Value::String(to_hex_lower(&cart.model_sha256)),
+            );
+        }
         println!("{}", out);
     } else {
         println!(
-            "Cartridge {} ({}, {} bytes, sha256={}..): active={} dead={} expired={} scheduled={} vocab={} k_dim={} ({}) noise_floor={:.3} ({:.2} ms)",
+            "Cartridge {} ({}, {} bytes, sha256={}..): active={} dead={} expired={} scheduled={} vocab={} k_dim={} ({}) model={} noise_floor={:.3} ({:.2} ms)",
             cart_path.display(),
             fmt,
             cart.raw_bytes().len(),
@@ -2280,6 +2349,7 @@ pub fn cmd_inspect(
             cart.hdr.n_vocab,
             cart.k_dim,
             if cart.k_dim == 0 { "none" } else if cart.k_is_int8 { "int8" } else { "fp32" },
+            model_fmt,
             cart.noise.noise_floor,
             wall_ms
         );

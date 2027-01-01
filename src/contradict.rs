@@ -231,7 +231,9 @@ fn classify_unit_word(w: &str) -> (NumAttr, u64) {
         | "officer" | "officers" | "director" | "directors" | "owner" | "owners" | "witness"
         | "witnesses" | "copy" | "copies" | "backup" | "backups" | "attempt" | "attempts"
         | "hop" | "hops" | "step" | "steps" | "node" | "nodes" | "region" | "regions"
-        | "requests" | "req" | "seed" | "co2" | "retry" | "retries" => NumAttr::Count,
+        | "requests" | "req" | "seed" | "co2" | "retry" | "retries" | "space" | "spaces"
+        | "tab" | "tabs" | "char" | "chars" | "character" | "characters" | "col" | "cols"
+        | "column" | "columns" | "line" | "lines" => NumAttr::Count,
         _ => NumAttr::None,
     };
     let sub_h = if attr == NumAttr::Count {

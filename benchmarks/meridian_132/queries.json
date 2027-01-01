@@ -1,0 +1,1566 @@
+[
+  {
+    "id": "W1.01",
+    "wave": 1,
+    "query": "GDPR?",
+    "gold": [
+      "home.GDPR"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W1.02",
+    "wave": 1,
+    "query": "SLA?",
+    "gold": [
+      "home.SLA"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W1.03",
+    "wave": 1,
+    "query": "refund?",
+    "gold": [
+      "home.refund"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W1.04",
+    "wave": 1,
+    "query": "India tax?",
+    "gold": [
+      "home.India_tax"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W1.05",
+    "wave": 1,
+    "query": "oncall?",
+    "gold": [
+      "home.oncall"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W1.06",
+    "wave": 1,
+    "query": "PII?",
+    "gold": [
+      "home.PII"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W1.07",
+    "wave": 1,
+    "query": "rotation?",
+    "gold": [
+      "home.rotation"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W1.08",
+    "wave": 1,
+    "query": "SOC2?",
+    "gold": [
+      "home.SOC2"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W2.01",
+    "wave": 2,
+    "query": "prod down halp",
+    "gold": [
+      "incident"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.02",
+    "wave": 2,
+    "query": "prod outage triage who do i page??",
+    "gold": [
+      "incident"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.03",
+    "wave": 2,
+    "query": "ssl err set verify false?",
+    "gold": [
+      "tls"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.04",
+    "wave": 2,
+    "query": "cert busted in production renew CA?",
+    "gold": [
+      "tls"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.05",
+    "wave": 2,
+    "query": "kestral charged twice refund asap",
+    "gold": [
+      "payment"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.06",
+    "wave": 2,
+    "query": "Kestrel payments duplicate charge refund",
+    "gold": [
+      "payment"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.07",
+    "wave": 2,
+    "query": "atlas v1 --push-now still ok?",
+    "gold": [
+      "newflag"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.08",
+    "wave": 2,
+    "query": "Atlas v2 deployment flag now",
+    "gold": [
+      "newflag"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.09",
+    "wave": 2,
+    "query": "logs got cedar pii oops",
+    "gold": [
+      "redact"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.10",
+    "wave": 2,
+    "query": "nitejar rotatoin plz",
+    "gold": [
+      "rotate"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.11",
+    "wave": 2,
+    "query": "mumbai gst invoce code wut",
+    "gold": [
+      "tax"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.12",
+    "wave": 2,
+    "query": "auditor here!! lisbon vendor evidence how long",
+    "gold": [
+      "audit"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.13",
+    "wave": 2,
+    "query": "my laptop halcyon 10% still?",
+    "gold": [
+      "rev"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.14",
+    "wave": 2,
+    "query": "Mango reciepts lost deadline??",
+    "gold": [
+      "travel"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.15",
+    "wave": 2,
+    "query": "prdouctoin otauge triag",
+    "gold": [
+      "incident"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W2.16",
+    "wave": 2,
+    "query": "prod is on fire who gets called",
+    "gold": [
+      "incident"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W3.01",
+    "wave": 3,
+    "query": "Mumbai payroll ka GST invoice code kya hai yaar?",
+    "gold": [
+      "tax"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "hinglish"
+  },
+  {
+    "id": "W3.02",
+    "wave": 3,
+    "query": "मुंबई में टैक्स बिल पर कौन सा कोड डालूँ?",
+    "gold": [
+      "tax"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "hi"
+  },
+  {
+    "id": "W3.03",
+    "wave": 3,
+    "query": "दिल्ली में यात्रा व्यय के लिए receipt चाहिए क्या?",
+    "gold": [
+      "hindi"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "hi"
+  },
+  {
+    "id": "W3.04",
+    "wave": 3,
+    "query": "深圳出差报销要留纸质发票吗？",
+    "gold": [
+      "mandarin"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "zh-Hans"
+  },
+  {
+    "id": "W3.05",
+    "wave": 3,
+    "query": "Kestrel 重复扣款多久能退款啊？",
+    "gold": [
+      "payment"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "zh-Hans"
+  },
+  {
+    "id": "W3.06",
+    "wave": 3,
+    "query": "臺北分公司加班費申請要誰 approve？",
+    "gold": [
+      "tw"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "zh-Hant"
+  },
+  {
+    "id": "W3.07",
+    "wave": 3,
+    "query": "台北渡輪報銷要什麼顏色的票？",
+    "gold": [
+      "ferry"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "zh-Hant"
+  },
+  {
+    "id": "W3.08",
+    "wave": 3,
+    "query": "சென்னை அலுவலகத்தில் பயணச் செலவுக்கு receipt வேணுமா?",
+    "gold": [
+      "tamil"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "ta"
+  },
+  {
+    "id": "W3.09",
+    "wave": 3,
+    "query": "மாம்பழம் டிராவல் ரசீது கடைசி நாள் என்ன?",
+    "gold": [
+      "travel"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "ta"
+  },
+  {
+    "id": "W3.10",
+    "wave": 3,
+    "query": "ঢাকা অফিসে ছুটির আবেদন কত দিন আগে করব?",
+    "gold": [
+      "bn"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "bn"
+  },
+  {
+    "id": "W3.11",
+    "wave": 3,
+    "query": "টরন্টোতে মা বাবার ছুটি কত সপ্তাহ?",
+    "gold": [
+      "maternity"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "bn"
+  },
+  {
+    "id": "W3.12",
+    "wave": 3,
+    "query": "La Iași, cum raportez concediul medical, care-i termenul?",
+    "gold": [
+      "ro"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "ro"
+  },
+  {
+    "id": "W3.13",
+    "wave": 3,
+    "query": "În Cluj pot lucra de acasă vinerea de câte ori?",
+    "gold": [
+      "work"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "ro"
+  },
+  {
+    "id": "W3.14",
+    "wave": 3,
+    "query": "En Bogotá necesito permiso para viajar al exterior o qué?",
+    "gold": [
+      "es"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "es"
+  },
+  {
+    "id": "W3.15",
+    "wave": 3,
+    "query": "¿Cuántas semanas de permiso parental dan en Toronto?",
+    "gold": [
+      "maternity"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "es"
+  },
+  {
+    "id": "W3.16",
+    "wave": 3,
+    "query": "München Bahnfahrten abrechnen, reicht ein Scan vom Beleg?",
+    "gold": [
+      "de"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "de"
+  },
+  {
+    "id": "W3.17",
+    "wave": 3,
+    "query": "Wie lange bleiben die Sicherungen von Safran in Frankfurt?",
+    "gold": [
+      "cloud"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "de"
+  },
+  {
+    "id": "W3.18",
+    "wave": 3,
+    "query": "東京の通勤費はいつまでに出すの？",
+    "gold": [
+      "kanji"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "ja"
+  },
+  {
+    "id": "W3.19",
+    "wave": 3,
+    "query": "ソウルで荷物のラベルが破れた。再発行には何が必要？",
+    "gold": [
+      "shipp"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "ja"
+  },
+  {
+    "id": "W3.20",
+    "wave": 3,
+    "query": "Lyon rembourse les repas de nuit sans ticket ou pas ?",
+    "gold": [
+      "fr"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "fr"
+  },
+  {
+    "id": "W3.21",
+    "wave": 3,
+    "query": "Montréal ça paie combien pour réparer mon vélo ?",
+    "gold": [
+      "cafe"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "fr"
+  },
+  {
+    "id": "W3.22",
+    "wave": 3,
+    "query": "في دبي كم يوم عندي لتقديم فواتير السفر؟",
+    "gold": [
+      "arabic"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "ar"
+  },
+  {
+    "id": "W3.23",
+    "wave": 3,
+    "query": "كم أسبوع إجازة للوالدين في تورونتو؟",
+    "gold": [
+      "maternity"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "ar"
+  },
+  {
+    "id": "W3.24",
+    "wave": 3,
+    "query": "Nightjar ka oncall handoff kab hai bhai?",
+    "gold": [
+      "rotate"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "hinglish"
+  },
+  {
+    "id": "W3.25",
+    "wave": 3,
+    "query": "Avem outage pe production, cine e incident commander?",
+    "gold": [
+      "incident"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "natural",
+    "lang": "ro"
+  },
+  {
+    "id": "W3.26",
+    "wave": 3,
+    "query": "深圳差旅报销必须保留纸质发票。",
+    "gold": [
+      "mandarin"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "verbatim",
+    "lang": "zh-Hans"
+  },
+  {
+    "id": "W3.27",
+    "wave": 3,
+    "query": "東京の通勤費は毎月二十五日までに申請してください。",
+    "gold": [
+      "kanji"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "verbatim",
+    "lang": "ja"
+  },
+  {
+    "id": "W3.28",
+    "wave": 3,
+    "query": "சென்னை அலுவலகத்தில் பயணச் செலவுக்கு ரசீது அவசியம்.",
+    "gold": [
+      "tamil"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "verbatim",
+    "lang": "ta"
+  },
+  {
+    "id": "W3.29",
+    "wave": 3,
+    "query": "ঢাকা অফিসে ছুটির আবেদন সাত দিন আগে করতে হবে।",
+    "gold": [
+      "bn"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "verbatim",
+    "lang": "bn"
+  },
+  {
+    "id": "W3.30",
+    "wave": 3,
+    "query": "दिल्ली में यात्रा व्यय के लिए मूल रसीद आवश्यक है।",
+    "gold": [
+      "hindi"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "verbatim",
+    "lang": "hi"
+  },
+  {
+    "id": "W4.01",
+    "wave": 4,
+    "query": "EU GDPR Bluejay record deletion deadline?",
+    "gold": [
+      "law.eu"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "no-scope",
+    "lang": "en"
+  },
+  {
+    "id": "W4.02",
+    "wave": 4,
+    "query": "EU GDPR Bluejay record deletion deadline?",
+    "gold": [
+      "law.eu"
+    ],
+    "scope": "eu",
+    "at": "2026-12-31",
+    "kind": "with-scope",
+    "lang": "en"
+  },
+  {
+    "id": "W4.03",
+    "wave": 4,
+    "query": "Bluejay record deletion deadline?",
+    "gold": [
+      "law.eu"
+    ],
+    "scope": "eu",
+    "at": "2026-12-31",
+    "kind": "scope-only",
+    "lang": "en"
+  },
+  {
+    "id": "W4.04",
+    "wave": 4,
+    "query": "UK GDPR Bluejay record deletion deadline?",
+    "gold": [
+      "law.uk"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "no-scope",
+    "lang": "en"
+  },
+  {
+    "id": "W4.05",
+    "wave": 4,
+    "query": "UK GDPR Bluejay record deletion deadline?",
+    "gold": [
+      "law.uk"
+    ],
+    "scope": "uk",
+    "at": "2026-12-31",
+    "kind": "with-scope",
+    "lang": "en"
+  },
+  {
+    "id": "W4.06",
+    "wave": 4,
+    "query": "Bluejay record deletion deadline?",
+    "gold": [
+      "law.uk"
+    ],
+    "scope": "uk",
+    "at": "2026-12-31",
+    "kind": "scope-only",
+    "lang": "en"
+  },
+  {
+    "id": "W4.07",
+    "wave": 4,
+    "query": "US HIPAA Bluejay record deletion deadline?",
+    "gold": [
+      "law.us"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "no-scope",
+    "lang": "en"
+  },
+  {
+    "id": "W4.08",
+    "wave": 4,
+    "query": "US HIPAA Bluejay record deletion deadline?",
+    "gold": [
+      "law.us"
+    ],
+    "scope": "us",
+    "at": "2026-12-31",
+    "kind": "with-scope",
+    "lang": "en"
+  },
+  {
+    "id": "W4.09",
+    "wave": 4,
+    "query": "Bluejay record deletion deadline?",
+    "gold": [
+      "law.us"
+    ],
+    "scope": "us",
+    "at": "2026-12-31",
+    "kind": "scope-only",
+    "lang": "en"
+  },
+  {
+    "id": "W4.10",
+    "wave": 4,
+    "query": "India DPDP Bluejay record deletion deadline?",
+    "gold": [
+      "law.in"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "no-scope",
+    "lang": "en"
+  },
+  {
+    "id": "W4.11",
+    "wave": 4,
+    "query": "India DPDP Bluejay record deletion deadline?",
+    "gold": [
+      "law.in"
+    ],
+    "scope": "in",
+    "at": "2026-12-31",
+    "kind": "with-scope",
+    "lang": "en"
+  },
+  {
+    "id": "W4.12",
+    "wave": 4,
+    "query": "Bluejay record deletion deadline?",
+    "gold": [
+      "law.in"
+    ],
+    "scope": "in",
+    "at": "2026-12-31",
+    "kind": "scope-only",
+    "lang": "en"
+  },
+  {
+    "id": "W4.13",
+    "wave": 4,
+    "query": "China PIPL Bluejay record deletion deadline?",
+    "gold": [
+      "law.cn"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "no-scope",
+    "lang": "en"
+  },
+  {
+    "id": "W4.14",
+    "wave": 4,
+    "query": "China PIPL Bluejay record deletion deadline?",
+    "gold": [
+      "law.cn"
+    ],
+    "scope": "cn",
+    "at": "2026-12-31",
+    "kind": "with-scope",
+    "lang": "en"
+  },
+  {
+    "id": "W4.15",
+    "wave": 4,
+    "query": "Bluejay record deletion deadline?",
+    "gold": [
+      "law.cn"
+    ],
+    "scope": "cn",
+    "at": "2026-12-31",
+    "kind": "scope-only",
+    "lang": "en"
+  },
+  {
+    "id": "W4.16",
+    "wave": 4,
+    "query": "Walnut invoice filing threshold?",
+    "gold": [
+      "cut1"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "cutover",
+    "lang": "en"
+  },
+  {
+    "id": "W4.17",
+    "wave": 4,
+    "query": "Walnut invoice filing threshold?",
+    "gold": [
+      "cut1"
+    ],
+    "scope": "",
+    "at": "1798761599",
+    "kind": "cutover",
+    "lang": "en"
+  },
+  {
+    "id": "W4.18",
+    "wave": 4,
+    "query": "Walnut invoice filing threshold?",
+    "gold": [
+      "cut2"
+    ],
+    "scope": "",
+    "at": "1798761600",
+    "kind": "cutover",
+    "lang": "en"
+  },
+  {
+    "id": "W4.19",
+    "wave": 4,
+    "query": "Walnut invoice filing threshold?",
+    "gold": [
+      "cut2"
+    ],
+    "scope": "",
+    "at": "2027-01-01",
+    "kind": "cutover",
+    "lang": "en"
+  },
+  {
+    "id": "W4.20",
+    "wave": 4,
+    "query": "Are Fjord payroll staff prohibited from NOT encrypting salary exports?",
+    "gold": [
+      "neg"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "exception",
+    "lang": "en"
+  },
+  {
+    "id": "W4.21",
+    "wave": 4,
+    "query": "Fjord payroll blank synthetic templates exemption?",
+    "gold": [
+      "neg",
+      "carve"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "exception",
+    "lang": "en"
+  },
+  {
+    "id": "W4.22",
+    "wave": 4,
+    "query": "Fjord payroll exception for signed salary exports?",
+    "gold": [
+      "neg",
+      "division"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "exception",
+    "lang": "en"
+  },
+  {
+    "id": "W4.23",
+    "wave": 4,
+    "query": "Fjord payroll encryption: what are all requirements and exceptions?",
+    "gold": [
+      "neg",
+      "carve",
+      "division"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "exception",
+    "lang": "en"
+  },
+  {
+    "id": "W4.24",
+    "wave": 4,
+    "query": "Mooncalf retention exception",
+    "gold": [
+      "moon1",
+      "moon2",
+      "moon3"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "chain",
+    "lang": "en"
+  },
+  {
+    "id": "W4.25",
+    "wave": 4,
+    "query": "Who approves the Mooncalf exception?",
+    "gold": [
+      "moon1",
+      "moon2",
+      "moon3"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "chain",
+    "lang": "en"
+  },
+  {
+    "id": "W4.26",
+    "wave": 4,
+    "query": "Lakefern merger exception",
+    "gold": [
+      "lake1",
+      "lake2",
+      "lake3",
+      "lake4",
+      "lake5",
+      "lake6"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "chain",
+    "lang": "en"
+  },
+  {
+    "id": "W4.27",
+    "wave": 4,
+    "query": "What is the final escrow requirement under Lakefern?",
+    "gold": [
+      "lake1",
+      "lake2",
+      "lake3",
+      "lake4",
+      "lake5",
+      "lake6"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "chain",
+    "lang": "en"
+  },
+  {
+    "id": "W5.01",
+    "wave": 5,
+    "query": "CRS?",
+    "gold": [
+      "home.CRS"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W5.02",
+    "wave": 5,
+    "query": "DR?",
+    "gold": [
+      "home.DR"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W5.03",
+    "wave": 5,
+    "query": "P0?",
+    "gold": [
+      "home.P0"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W5.04",
+    "wave": 5,
+    "query": "SOC?",
+    "gold": [
+      "home.SOC"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "default",
+    "lang": "en"
+  },
+  {
+    "id": "W5.05",
+    "wave": 5,
+    "query": "Tax CRS offshore clients?",
+    "gold": [
+      "crs"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W5.06",
+    "wave": 5,
+    "query": "Finance DR receivables?",
+    "gold": [
+      "dr"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W5.07",
+    "wave": 5,
+    "query": "Procurement P0?",
+    "gold": [
+      "p0"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W5.08",
+    "wave": 5,
+    "query": "Battery lab SOC?",
+    "gold": [
+      "soc"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "direct",
+    "lang": "en"
+  },
+  {
+    "id": "W5.09",
+    "wave": 5,
+    "query": "Neptune asteroid per diem?",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.10",
+    "wave": 5,
+    "query": "lunar rover refund SLA?",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.11",
+    "wave": 5,
+    "query": "Does GDPR cover alpaca DNA sequencing?",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.12",
+    "wave": 5,
+    "query": "SOC2 submarine salvage permit",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.13",
+    "wave": 5,
+    "query": "Walnut parental leave policy",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.14",
+    "wave": 5,
+    "query": "Kestrel dental copay",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.15",
+    "wave": 5,
+    "query": "Orchid RMA-9999 mattress warranty",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.16",
+    "wave": 5,
+    "query": "P0 volcano ash payroll bonus?",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.17",
+    "wave": 5,
+    "query": "Bluejay cafeteria vegan menu?",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.18",
+    "wave": 5,
+    "query": "How many paid holidays in Nairobi?",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.19",
+    "wave": 5,
+    "query": "What is the office WiFi name in Reykjavik?",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.20",
+    "wave": 5,
+    "query": "Does Atlas sponsor doctoral tuition?",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.21",
+    "wave": 5,
+    "query": "Saturn xenobotany",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.22",
+    "wave": 5,
+    "query": "Quokka dentistry",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.23",
+    "wave": 5,
+    "query": "Cedar cafeteria peanut allergens",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.24",
+    "wave": 5,
+    "query": "Kestrel courier mileage allowance",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "absent",
+    "lang": "en"
+  },
+  {
+    "id": "W5.25",
+    "wave": 5,
+    "query": "Sunbeam trolley passes cost?",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "expired-only",
+    "lang": "en"
+  },
+  {
+    "id": "W5.26",
+    "wave": 5,
+    "query": "Dandelion boarding allowance?",
+    "gold": [],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "future-only",
+    "lang": "en"
+  },
+  {
+    "id": "W5.27",
+    "wave": 5,
+    "query": "Bremen florist vouchers?",
+    "gold": [],
+    "scope": "us",
+    "at": "2026-12-31",
+    "kind": "other-scope",
+    "lang": "en"
+  },
+  {
+    "id": "W6.01",
+    "wave": 6,
+    "query": "Café Montréal bicycle repair",
+    "gold": [
+      "cafe"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.02",
+    "wave": 6,
+    "query": "Café Montréal bicycle repair",
+    "gold": [
+      "cafe"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.03",
+    "wave": 6,
+    "query": "Sao Paulo lunch vouchers",
+    "gold": [
+      "lunch"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.04",
+    "wave": 6,
+    "query": "São Paulo lunch vouchers",
+    "gold": [
+      "lunch"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.05",
+    "wave": 6,
+    "query": "O'Neill contractor invoices",
+    "gold": [
+      "quote"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.06",
+    "wave": 6,
+    "query": "O’Neill contractor invoices",
+    "gold": [
+      "quote"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.07",
+    "wave": 6,
+    "query": "North-South rail passes",
+    "gold": [
+      "hyphen"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.08",
+    "wave": 6,
+    "query": "North–South rail passes",
+    "gold": [
+      "hyphen"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.09",
+    "wave": 6,
+    "query": "Ｍｏｏｎｃａｌｆ",
+    "gold": [
+      "moon1"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.10",
+    "wave": 6,
+    "query": "Mooncalf",
+    "gold": [
+      "moon1"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.11",
+    "wave": 6,
+    "query": "São Paulo",
+    "gold": [
+      "lunch"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.12",
+    "wave": 6,
+    "query": "São Paulo",
+    "gold": [
+      "lunch"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.13",
+    "wave": 6,
+    "query": "Café Montréal",
+    "gold": [
+      "cafe"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.14",
+    "wave": 6,
+    "query": "Café Montréal",
+    "gold": [
+      "cafe"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "typography",
+    "lang": "en"
+  },
+  {
+    "id": "W6.15",
+    "wave": 6,
+    "query": "Orchid RMA-7401 crate?",
+    "gold": [
+      "idA"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "identifier",
+    "lang": "en"
+  },
+  {
+    "id": "W6.16",
+    "wave": 6,
+    "query": "Orchid RMA-7402 crate?",
+    "gold": [
+      "idC"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "identifier",
+    "lang": "en"
+  },
+  {
+    "id": "W6.17",
+    "wave": 6,
+    "query": "Orchid RMA-7403 crate?",
+    "gold": [
+      "idD"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "identifier",
+    "lang": "en"
+  },
+  {
+    "id": "W6.18",
+    "wave": 6,
+    "query": "Orchid RMA-7404 crate?",
+    "gold": [
+      "idE"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "identifier",
+    "lang": "en"
+  },
+  {
+    "id": "W6.19",
+    "wave": 6,
+    "query": "Orchid RMA-7405 crate?",
+    "gold": [
+      "idF"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "identifier",
+    "lang": "en"
+  },
+  {
+    "id": "W6.20",
+    "wave": 6,
+    "query": "Orchid RMA-7406 crate?",
+    "gold": [
+      "idG"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "identifier",
+    "lang": "en"
+  },
+  {
+    "id": "W6.21",
+    "wave": 6,
+    "query": "Orchid RMA-7407 crate?",
+    "gold": [
+      "idH"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "identifier",
+    "lang": "en"
+  },
+  {
+    "id": "W6.22",
+    "wave": 6,
+    "query": "Orchid RMA-7408 crate?",
+    "gold": [
+      "idI"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "identifier",
+    "lang": "en"
+  },
+  {
+    "id": "W6.23",
+    "wave": 6,
+    "query": "Orchid RMA-7409 crate?",
+    "gold": [
+      "idJ"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "identifier",
+    "lang": "en"
+  },
+  {
+    "id": "W6.24",
+    "wave": 6,
+    "query": "Orchid RMA-7410 crate?",
+    "gold": [
+      "idB"
+    ],
+    "scope": "",
+    "at": "2026-12-31",
+    "kind": "identifier",
+    "lang": "en"
+  }
+]

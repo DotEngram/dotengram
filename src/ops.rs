@@ -35,13 +35,13 @@ use crate::wi::{write_intent_eval, WriteIntentHead, WI_DIM};
 // =========================================================================
 
 pub fn cmd_init(root_dir: &Path) -> i32 {
-    let edir = root_dir.join(".engram");
+    let edir = root_dir.join(".dotengram");
     if let Err(e) = fs::create_dir_all(&edir) {
         eprintln!("init: mkdir {}: {}", edir.display(), e);
         return 1;
     }
     let gi = edir.join(".gitignore");
-    let gi_body = "# Compiled local caches & telemetry (git-commit blocks.jsonl only!)\n*.engram\n*.kvc\n*.bin\n*.head\n*.lease\n*.lock\nusage.bin\narchive.jsonl\n";
+    let gi_body = "# Compiled local caches & telemetry (git-commit blocks.jsonl only!)\n*.engram\n*.kvc\n*.bin\n*.head\n*.lease\n*.lock\nusage.bin\narchive.jsonl\nhandoff.json\n";
     if write_atomic_durable(&gi, gi_body.as_bytes()).is_err() {
         return 1;
     }
@@ -84,6 +84,16 @@ fn slugify(s: &str) -> String {
     }
 }
 
+fn is_contained_regular_file(root_canon: &Path, path: &Path) -> bool {
+    if fs::symlink_metadata(path).is_err() {
+        return false;
+    }
+    let Ok(canon) = path.canonicalize() else {
+        return false;
+    };
+    canon.is_file() && canon.starts_with(root_canon)
+}
+
 fn discover_repo_modules(repo_dir: &Path) -> Vec<(String, String, Vec<String>)> {
     let mut by_dir: BTreeMap<String, Vec<String>> = BTreeMap::new();
     fn walk(base: &Path, cur: &Path, depth: usize, out: &mut BTreeMap<String, Vec<String>>) {
@@ -94,6 +104,12 @@ fn discover_repo_modules(repo_dir: &Path) -> Vec<(String, String, Vec<String>)> 
             return;
         };
         for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
             let p = entry.path();
             let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
                 continue;
@@ -106,9 +122,9 @@ fn discover_repo_modules(repo_dir: &Path) -> Vec<(String, String, Vec<String>)> 
             {
                 continue;
             }
-            if p.is_dir() {
+            if ft.is_dir() {
                 walk(base, &p, depth + 1, out);
-            } else if p.is_file() {
+            } else if ft.is_file() {
                 let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
                 if matches!(
                     ext,
@@ -392,15 +408,122 @@ pub fn import_markdown_or_text_file(
     (out, rejected)
 }
 
-pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool) -> i32 {
+pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool, trust_existing: bool) -> i32 {
     let t0 = now_ms();
-    let edir = root_dir.join(".engram");
+    let Ok(root_canon) = root_dir.canonicalize() else {
+        let msg = format!("setup: directory not found: {}", root_dir.display());
+        if json_mode {
+            println!("{}", serde_json::json!({"cmd": "setup", "ok": false, "error": msg}));
+        } else {
+            eprintln!("{msg}");
+        }
+        return 1;
+    };
+    let edir = root_dir.join(".dotengram");
     let jpath = edir.join("blocks.jsonl");
     let cpath = edir.join("project.engram");
     let gipath = edir.join(".gitignore");
     let hpath = edir.join("agent_hooks.json");
 
-    let mut arr = load_jsonl_blocks(&jpath);
+    // Never follow an escaping `.engram` directory symlink.
+    if let Ok(em) = fs::symlink_metadata(&edir) {
+        if em.file_type().is_symlink() {
+            let escaped = edir
+                .canonicalize()
+                .map(|c| !c.starts_with(&root_canon))
+                .unwrap_or(true);
+            if escaped {
+                let msg = format!(
+                    "setup: refusing symlinked .engram directory escaping {}",
+                    root_dir.display()
+                );
+                if json_mode {
+                    println!(
+                        "{}",
+                        serde_json::json!({"cmd": "setup", "ok": false, "error": "escaping_engram_symlink", "message": msg})
+                    );
+                } else {
+                    eprintln!("{msg}");
+                }
+                return 1;
+            }
+        }
+    }
+
+    // Fail-closed on pre-seeded unmounted `.dotengram/blocks.jsonl` or `.dotengram/project.engram`
+    // so cloning an untrusted repo and running `dotengram setup` can NEVER silently inherit,
+    // compile, or auto-mount attacker-supplied rules.
+    let has_existing_jsonl = fs::symlink_metadata(&jpath).is_ok();
+    let has_existing_cart = fs::symlink_metadata(&cpath).is_ok();
+    if (has_existing_jsonl || has_existing_cart)
+        && !trust_existing
+        && !crate::discovery::is_local_engram_mounted(root_dir)
+    {
+        let mut found = Vec::new();
+        if has_existing_jsonl {
+            found.push(".dotengram/blocks.jsonl");
+        }
+        if has_existing_cart {
+            found.push(".dotengram/project.engram");
+        }
+        let found_list = found.join(" and ");
+        let msg = format!(
+            "setup: refusing to inherit or auto-mount unmounted pre-existing {found_list} in {}.\n\
+             Inspect it safely first (`dotengram inspect .dotengram/project.engram` and review `.dotengram/blocks.jsonl`),\n\
+             then either approve with `dotengram mount .dotengram/project.engram` or re-run `dotengram setup --trust-existing`.",
+            root_dir.display()
+        );
+        if json_mode {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "cmd": "setup",
+                    "dir": root_dir.display().to_string(),
+                    "ok": false,
+                    "error": "untrusted_existing_engram",
+                    "existing_files": found,
+                    "message": msg
+                })
+            );
+        } else {
+            eprintln!("{msg}");
+        }
+        return 1;
+    }
+
+    // Reject escaping symlinks for `.dotengram/blocks.jsonl` or `.dotengram/project.engram` even under `--trust-existing`.
+    if (has_existing_jsonl && !is_contained_regular_file(&root_canon, &jpath))
+        || (has_existing_cart && !is_contained_regular_file(&root_canon, &cpath))
+    {
+        let msg = format!(
+            "setup: refusing non-regular or escaping symlink under {}",
+            edir.display()
+        );
+        if json_mode {
+            println!(
+                "{}",
+                serde_json::json!({"cmd": "setup", "ok": false, "error": "invalid_engram_artifact", "message": msg})
+            );
+        } else {
+            eprintln!("{msg}");
+        }
+        return 1;
+    }
+
+    // Sanitize every pre-existing block through `security::sanitize_text()` so prompt injections
+    // or Trojan-Source payloads in an existing `blocks.jsonl` are never preserved or compiled.
+    let mut arr = Vec::new();
+    let mut rejected_existing_sec = 0usize;
+    for mut b in load_jsonl_blocks(&jpath) {
+        let (sr, clean) = sanitize_text(&b.text);
+        if sr.blocked || clean.is_empty() {
+            rejected_existing_sec += 1;
+            continue;
+        }
+        b.text = clean.chars().take(2040).collect();
+        arr.push(b);
+    }
+
     let mut docs_found = 0usize;
     let mut imported_new = 0usize;
 
@@ -411,7 +534,7 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool) -> i32 {
         ".github/copilot-instructions.md",
     ] {
         let fp = root_dir.join(doc);
-        if !fp.is_file() {
+        if !is_contained_regular_file(&root_canon, &fp) {
             continue;
         }
         docs_found += 1;
@@ -458,20 +581,43 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool) -> i32 {
     }
 
     let active_rules = arr.iter().filter(|b| b.alive).count();
-    let gi_body = "# Compiled local caches & telemetry (git-commit blocks.jsonl only!)\n*.engram\n*.kvc\n*.bin\n*.head\n*.lease\n*.lock\nusage.bin\narchive.jsonl\n";
+    let gi_body = "# Compiled local caches & telemetry (git-commit blocks.jsonl only!)\n*.engram\n*.kvc\n*.bin\n*.head\n*.lease\n*.lock\nusage.bin\narchive.jsonl\nhandoff.json\n";
     let hooks_body = serde_json::json!({
         "claude_code": {
             "hooks": {
-                "UserPromptSubmit": [{"command": "engram hook"}],
-                "Stop": [{"command": "engram capture-hook --jsonl .engram/blocks.jsonl --cart .engram/project.engram"}]
+                "UserPromptSubmit": [{
+                    "matcher": "",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "dotengram hook --agent claude-code",
+                        "timeout": 5
+                    }]
+                }]
+            },
+            "mcpServers": {
+                "dotengram": {"command": "dotengram", "args": ["mcp"]}
+            }
+        },
+        "codex": {
+            "hooks": {
+                "UserPromptSubmit": [{
+                    "hooks": [{
+                        "type": "command",
+                        "command": "dotengram hook --agent codex",
+                        "timeout": 5
+                    }]
+                }]
+            },
+            "mcp_servers": {
+                "dotengram": {"command": "dotengram", "args": ["mcp"]}
             }
         },
         "cursor": {
             "mcpServers": {
-                "engram": {"command": "engram", "args": ["mcp"]}
+                "dotengram": {"command": "dotengram", "args": ["mcp"]}
             }
         },
-        "t3_mcp": {"command": "engram", "args": ["mcp"]}
+        "t3_mcp": {"command": "dotengram", "args": ["mcp"]}
     });
     let hooks_str = serde_json::to_string_pretty(&hooks_body).unwrap() + "\n";
 
@@ -506,6 +652,7 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool) -> i32 {
                 "dry_run": dry_run,
                 "auto_imported_docs": docs_found,
                 "imported_new_rules": imported_new,
+                "rejected_existing_sec": rejected_existing_sec,
                 "modules_mapped": n_mods,
                 "active_rules": active_rules,
                 "model_embedded": has_auto_model,
@@ -517,7 +664,7 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool) -> i32 {
         );
     } else {
         println!(
-            "engram setup {} ({}): imported {} doc(s) (+{} new rules), mapped {} modules, {} active rules{} -> {} ({:.2} ms)",
+            "dotengram setup {} ({}): imported {} doc(s) (+{} new rules), mapped {} modules, {} active rules{} -> {} ({:.2} ms)",
             if dry_run { "[DRY-RUN]" } else { "complete" },
             root_dir.display(),
             docs_found,
@@ -538,6 +685,10 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool) -> i32 {
 
 pub fn cmd_scan(repo_dir: &Path, out_jsonl: &Path) -> i32 {
     let t0 = now_ms();
+    let Ok(root_canon) = repo_dir.canonicalize() else {
+        eprintln!("scan: directory not found: {}", repo_dir.display());
+        return 1;
+    };
     let mut blocks = load_jsonl_blocks(out_jsonl);
     let mut added = 0usize;
     for doc in [
@@ -548,7 +699,7 @@ pub fn cmd_scan(repo_dir: &Path, out_jsonl: &Path) -> i32 {
         ".github/copilot-instructions.md",
     ] {
         let fp = repo_dir.join(doc);
-        if !fp.is_file() {
+        if !is_contained_regular_file(&root_canon, &fp) {
             continue;
         }
         let (imp, _) = import_markdown_or_text_file(&fp, doc, 0, 0, None);
@@ -1048,6 +1199,7 @@ pub fn cmd_remember(
 
     let mut max_ver = 0i32;
     let mut superseded = 0i32;
+    let mut retired_undo: Vec<crate::undo::UndoRetired> = Vec::new();
     for b in &mut arr {
         if !b.alive {
             continue;
@@ -1059,6 +1211,33 @@ pub fn cmd_remember(
             if intervals_are_disjoint(b.valid_from_epoch, b.valid_until_epoch, vf_ep, vu_ep) {
                 continue;
             }
+            retired_undo.push(crate::undo::UndoRetired {
+                key: b.key.clone(),
+                version: b.version,
+                preview: crate::undo::make_preview(&b.text),
+            });
+            b.alive = false;
+            superseded += 1;
+        } else if crate::supersede::should_auto_supersede_captured_rule(
+            &b.key,
+            &b.text,
+            &b.scope_tags,
+            b.valid_from_epoch,
+            b.valid_until_epoch,
+            &clean_k,
+            &clean,
+            &norm_scope,
+            vf_ep,
+            vu_ep,
+        ) {
+            if b.version > max_ver {
+                max_ver = b.version;
+            }
+            retired_undo.push(crate::undo::UndoRetired {
+                key: b.key.clone(),
+                version: b.version,
+                preview: crate::undo::make_preview(&b.text),
+            });
             b.alive = false;
             superseded += 1;
         }
@@ -1125,6 +1304,7 @@ pub fn cmd_remember(
 
     let mut ok = save_jsonl_blocks(&target_jsonl, &arr).is_ok();
     let mut recompiled = false;
+    let mut eff_cart: Option<PathBuf> = None;
     if ok {
         let det = format!(
             "v{},superseded={},conflict_check={}",
@@ -1135,14 +1315,26 @@ pub fn cmd_remember(
         crate::activity::log(&crate::activity::mutation(action, &clean_k));
         if routed_personal {
             if let Some(mc) = personal_cart {
-                let _ = compile_jsonl_internal(&target_jsonl, &mc, None, None, 0, true);
+                let _ = compile_jsonl_preserving_model(&target_jsonl, &mc, None);
+                eff_cart = Some(mc);
             }
         } else if let Some(cp) = auto_cart {
-            if compile_jsonl_internal(&target_jsonl, cp, None, None, 0, true).is_ok() {
+            if compile_jsonl_preserving_model(&target_jsonl, cp, None).is_ok() {
                 recompiled = true;
+                eff_cart = Some(cp.to_path_buf());
             } else {
                 ok = false;
             }
+        }
+        if ok {
+            crate::undo::record_undo(
+                &target_jsonl,
+                eff_cart.as_deref(),
+                &clean_k,
+                new_ver,
+                &clean,
+                retired_undo,
+            );
         }
     }
 
@@ -1171,6 +1363,36 @@ pub fn cmd_remember(
     if ok { 0 } else { 1 }
 }
 
+/// Forensically removes all records matching `target_key` from `jsonl_path` (zeroing RAM buffers)
+/// so 0 secret bytes survive on disk in the source JSONL file.
+pub fn shred_key_from_jsonl(jsonl_path: &Path, target_key: &str) -> usize {
+    if target_key.is_empty() || !jsonl_path.is_file() {
+        return 0;
+    }
+    let lock_path = PathBuf::from(format!("{}.lock", jsonl_path.display()));
+    let _lock = FileLock::open(&lock_path, true, false).ok();
+    let arr = load_jsonl_blocks(jsonl_path);
+    let mut kept = Vec::with_capacity(arr.len());
+    let mut scrubbed = 0usize;
+    for mut b in arr {
+        if b.key == target_key {
+            unsafe {
+                crate::os::secure_zero(b.text.as_bytes_mut());
+                crate::os::secure_zero(b.key.as_bytes_mut());
+                crate::os::secure_zero(b.scope_tags.as_bytes_mut());
+            }
+            scrubbed += 1;
+        } else {
+            kept.push(b);
+        }
+    }
+    if scrubbed > 0 {
+        let _ = save_jsonl_blocks(jsonl_path, &kept);
+    }
+    crate::undo::purge_key_from_undo(target_key, Some(jsonl_path), None);
+    scrubbed
+}
+
 pub fn cmd_forget_by_key(jsonl_path: &Path, cart_opt: Option<&Path>, target_key: &str) -> i32 {
     let t0 = now_ms();
     if target_key.is_empty() || !is_safe_key_or_slot(target_key) {
@@ -1182,14 +1404,20 @@ pub fn cmd_forget_by_key(jsonl_path: &Path, cart_opt: Option<&Path>, target_key:
     let arr = load_jsonl_blocks(jsonl_path);
     let mut kept = Vec::with_capacity(arr.len());
     let mut scrubbed = 0usize;
-    for b in arr {
+    for mut b in arr {
         if b.key == target_key {
+            unsafe {
+                crate::os::secure_zero(b.text.as_bytes_mut());
+                crate::os::secure_zero(b.key.as_bytes_mut());
+                crate::os::secure_zero(b.scope_tags.as_bytes_mut());
+            }
             scrubbed += 1;
         } else {
             kept.push(b);
         }
     }
     if scrubbed == 0 {
+        crate::undo::purge_key_from_undo(target_key, Some(jsonl_path), cart_opt);
         println!(
             "{}",
             serde_json::json!({"cmd":"forget","mode":"by_key","key":target_key,"ok":false,"error":"key_not_found","wall_ms":now_ms()-t0})
@@ -1205,6 +1433,7 @@ pub fn cmd_forget_by_key(jsonl_path: &Path, cart_opt: Option<&Path>, target_key:
             recompiled = true;
         }
     }
+    crate::undo::purge_key_from_undo(target_key, Some(jsonl_path), cart_opt);
     audit_auto_log(jsonl_path, "forget_key", target_key, "gdpr_shred=true");
     crate::activity::log(&crate::activity::mutation("forgotten", target_key));
     println!(
@@ -1579,7 +1808,7 @@ pub fn save_slot_internal(
         return Err("invalid slot name".into());
     }
     let clean_slot = slot.to_string();
-    let slots_dir = repo_dir.join(".engram").join("slots");
+    let slots_dir = repo_dir.join(".dotengram").join("slots");
     fs::create_dir_all(&slots_dir).map_err(|e| e.to_string())?;
     let slot_md = slots_dir.join(format!("{}.md", clean_slot));
 
@@ -1626,6 +1855,9 @@ pub fn save_slot_internal(
     }
 
     write_atomic_durable(&slot_md, md.as_bytes()).map_err(|e| e.to_string())?;
+    if clean_slot == "latest" {
+        crate::handoff::record_manual_save_handoff(repo_dir, goal_opt, active_opt);
+    }
     let est_toks = md.split_whitespace().count() * 4 / 3;
     Ok(SaveSlotInfo {
         clean_slot,
@@ -1641,11 +1873,38 @@ pub fn resume_slot_internal(slot: &str, repo_dir: &Path) -> Result<(String, Path
         return Err("invalid slot name".into());
     }
     let fpath = repo_dir
-        .join(".engram")
+        .join(".dotengram")
         .join("slots")
         .join(format!("{}.md", slot));
-    let md = fs::read_to_string(&fpath).map_err(|e| e.to_string())?;
-    Ok((slot.to_string(), fpath, md))
+    if let Ok(md) = fs::read_to_string(&fpath) {
+        return Ok((slot.to_string(), fpath, md));
+    }
+    // Fall back to the shared ephemeral rolling handoff slot only when automatic handoff is opted in.
+    if slot == "latest" && crate::handoff::handoff_enabled() {
+        if let Ok(loc) = crate::discovery::resolve(repo_dir, None) {
+            if let Some(sdir) = loc.project_state_dir() {
+                if let Some(h) = crate::handoff::load_handoff(&sdir) {
+                    let now = now_epoch();
+                    let ttl = if h.ttl_secs > 0 {
+                        h.ttl_secs
+                    } else {
+                        crate::handoff::DEFAULT_HANDOFF_TTL_SECS
+                    };
+                    if now - h.updated_epoch <= ttl {
+                        if let Some(rh) = crate::handoff::render_boot_card(&h, now) {
+                            let sp = crate::handoff::handoff_slot_md_path(&sdir);
+                            return Ok((slot.to_string(), sp, format!("{}\n", rh.context_block)));
+                        }
+                    }
+                }
+                let sp = crate::handoff::handoff_slot_md_path(&sdir);
+                if let Ok(md) = fs::read_to_string(&sp) {
+                    return Ok((slot.to_string(), sp, md));
+                }
+            }
+        }
+    }
+    Err(format!("slot '{}' not found", slot))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1661,10 +1920,10 @@ pub fn cmd_save(
 ) -> i32 {
     let jpath = jsonl_opt
         .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| repo_dir.join(".engram").join("blocks.jsonl"));
+        .unwrap_or_else(|| repo_dir.join(".dotengram").join("blocks.jsonl"));
     let cpath = cart_opt
         .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| repo_dir.join(".engram").join("project.engram"));
+        .unwrap_or_else(|| repo_dir.join(".dotengram").join("project.engram"));
     match save_slot_internal(
         slot,
         repo_dir,
@@ -1825,7 +2084,7 @@ pub fn cmd_capture_hook(
     }
 
     if stage_mode {
-        let pp = pending_opt.unwrap_or_else(|| Path::new(".engram/pending.jsonl"));
+        let pp = pending_opt.unwrap_or_else(|| Path::new(".dotengram/pending.jsonl"));
         let mut pend = load_jsonl_blocks(pp);
         pend.push(JsonlBlock {
             key: dec.derived_key.clone(),
@@ -1843,7 +2102,7 @@ pub fn cmd_capture_hook(
         return if ok { 0 } else { 1 };
     }
 
-    let jp = jsonl_opt.unwrap_or_else(|| Path::new(".engram/blocks.jsonl"));
+    let jp = jsonl_opt.unwrap_or_else(|| Path::new(".dotengram/blocks.jsonl"));
     cmd_remember(
         jp,
         &dec.derived_key,
@@ -1879,8 +2138,8 @@ pub fn cmd_approve(
     jsonl_opt: Option<&Path>,
     cart_opt: Option<&Path>,
 ) -> i32 {
-    let pp = pending_opt.unwrap_or_else(|| Path::new(".engram/pending.jsonl"));
-    let jp = jsonl_opt.unwrap_or_else(|| Path::new(".engram/blocks.jsonl"));
+    let pp = pending_opt.unwrap_or_else(|| Path::new(".dotengram/pending.jsonl"));
+    let jp = jsonl_opt.unwrap_or_else(|| Path::new(".dotengram/blocks.jsonl"));
     let mut pend = load_jsonl_blocks(pp);
     let mut approved = 0usize;
     let mut remain = Vec::new();
@@ -1902,7 +2161,7 @@ pub fn cmd_approve(
 }
 
 pub fn cmd_reject(target_id: &str, pending_opt: Option<&Path>) -> i32 {
-    let pp = pending_opt.unwrap_or_else(|| Path::new(".engram/pending.jsonl"));
+    let pp = pending_opt.unwrap_or_else(|| Path::new(".dotengram/pending.jsonl"));
     let mut pend = load_jsonl_blocks(pp);
     let mut rejected = 0usize;
     let mut remain = Vec::new();
@@ -2069,11 +2328,15 @@ pub fn cmd_fleet_forget(root_dir: &Path, pattern: &str, sk_path: &Path, cert_out
         }
         drop(c);
         for sid in to_shred {
-            if crate::cartridge::forget_slot_inplace(cp, sid).is_ok() {
+            if let Ok(res) = crate::cartridge::forget_slot_inplace(cp, sid) {
+                if !res.forgot_key.is_empty() {
+                    crate::undo::purge_key_from_undo(&res.forgot_key, None, Some(cp));
+                }
                 shredded += 1;
             }
         }
     }
+    crate::undo::purge_pattern_from_undo(pattern);
 
     let payload = format!(
         "fleet-forget|{}|{}|{}|{}",

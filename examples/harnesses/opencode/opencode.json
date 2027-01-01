@@ -1,23 +1,23 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "engram": {
+    "dotengram": {
       "type": "local",
-      "command": ["engram", "mcp", ".engram/blocks.jsonl", ".engram/project.engram"],
+      "command": ["engram", "mcp", ".dotengram/blocks.jsonl", ".dotengram/project.engram"],
       "enabled": true
     }
   },
   "hooks": {
     "Stop": [
       {
-        "command": "engram capture-hook --jsonl .engram/blocks.jsonl --cart .engram/project.engram"
+        "command": "dotengram capture-hook --jsonl .dotengram/blocks.jsonl --cart .dotengram/project.engram"
       }
     ]
   },
   "instructions": [
-    "Before editing code or answering policy questions, call MCP tool `engram_enrich` with the current UTC date (`as_of`) and active domain/environment `scope_tags`.",
-    "When a project invariant, threshold, or protocol changes (v1 -> v2), persist it via `engram_remember` with `valid_from`/`valid_until` and `scope_tags` so stale v1 rules never leak (passive `Stop` hook `engram capture-hook` also auto-captures standing user corrections).",
-    "Before ending a long thread, run `/save` (`engram save` / MCP `engram_save`) to emit an adaptive `HANDOFF.md` boot card; start fresh threads with `/resume` (`engram resume` / MCP `engram_resume`).",
-    "If accidental PII or a secret is ever recorded, shred it immediately with `engram_forget` (<1 ms zero-byte disk wipe)."
+    "Before editing code or answering policy questions, call MCP tool `dotengram_enrich` with the current UTC date (`as_of`) and active domain/environment `scope_tags`.",
+    "When a project invariant, threshold, or protocol changes (v1 -> v2), persist it via `dotengram_remember` with `valid_from`/`valid_until` and `scope_tags` so stale v1 rules never leak (passive `Stop` hook `dotengram capture-hook` also auto-captures standing user corrections).",
+    "Before ending a long thread, run `/save` (`dotengram save` / MCP `dotengram_save`) to emit an adaptive `HANDOFF.md` boot card; start fresh threads with `/resume` (`dotengram resume` / MCP `dotengram_resume`).",
+    "If accidental PII or a secret is ever recorded, shred it immediately with `dotengram_forget` (<1 ms zero-byte disk wipe)."
   ]
 }

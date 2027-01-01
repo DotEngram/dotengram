@@ -1,6 +1,8 @@
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+
+use serde_json::json;
 
 use crate::audit::audit_auto_log;
 use crate::capture::{detect_prose_cues, evaluate_ex, is_personal_preference};
@@ -9,22 +11,159 @@ use crate::cartridge::{
 };
 use crate::egb::BertModel;
 use crate::egb1::format_egb1_query;
+use crate::handoff::{
+    consume_handoff_for_session, detect_agent, record_stop_handoff,
+};
 use crate::model_mgr::{
-    find_default_model_path, find_sibling_wi_head, format_preview_line, get_display_mode,
-    resolve_personal_me,
+    find_default_model_path, find_matching_installed_model, find_sibling_wi_head,
+    format_preview_line, get_display_mode, resolve_personal_me,
 };
 use crate::norm::MAX_PROMPT_BYTES;
-use crate::os::{now_epoch, now_ms};
+use crate::os::{home_dir, now_epoch, now_ms, write_atomic_durable};
 use crate::retrieval::{
-    cart_search_long_prompt, est_tokens, select_elbow_k, select_neural_elbow_k, ADAPTIVE_MAX_K,
-    DEFAULT_ELBOW_RAT, MAX_TOKENS_HARD, MULTIHOP_MAX_OUT,
+    cart_search_long_prompt, merge_dual_hits, search_personal_layer, select_elbow_k,
+    select_neural_elbow_k, DualHit, EgbSearchRes, ADAPTIVE_MAX_K, DEFAULT_ELBOW_RAT,
+    MAX_TOKENS_HARD, MULTIHOP_MAX_OUT,
 };
 use crate::security::{sanitize_bundle, sanitize_text};
-use crate::supersede::{keys_should_autosupersede, scan_conflict_badges_fast};
+use crate::supersede::{
+    scan_conflict_badges_fast, should_auto_supersede_captured_rule,
+};
 use crate::temporal::QueryFilter;
-use crate::wi::{ends_with_qmark, write_intent_eval, WriteIntentHead, WriteIntentResult, WI_DIM};
+use crate::wi::{
+    compound_context_veto, ends_with_qmark, evaluate_compound_wi, write_intent_eval,
+    WriteIntentHead, WriteIntentResult, WI_BAND_CLEAR, WI_DIM, WI_NUDGE_TEXT,
+};
 
 const MAX_HOOK_STDIN_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB unbounded-safe ceiling
+
+pub fn auto_save_pref_path() -> Option<PathBuf> {
+    Some(home_dir()?.join(".dotengram").join("auto_save"))
+}
+
+pub fn read_auto_save_pref() -> Option<bool> {
+    let p = auto_save_pref_path()?;
+    let raw = fs::read_to_string(p).ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "0" | "false" | "off" | "no" | "disabled" => Some(false),
+        "1" | "true" | "on" | "yes" | "enabled" => Some(true),
+        _ => None,
+    }
+}
+
+pub fn write_auto_save_pref(enable: bool) -> std::io::Result<()> {
+    let p = auto_save_pref_path().ok_or_else(|| std::io::Error::other("no home directory"))?;
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    write_atomic_durable(&p, if enable { b"1\n" } else { b"0\n" })
+}
+
+/// Returns `(source, enabled)` where `source` is `"env"`, `"config"`, or `"default"`.
+/// Direct auto-save of clear user directives defaults to ON and can be disabled persistently
+/// via `dotengram auto-save disable` (`~/.dotengram/auto_save`) or overridden via `DOTENGRAM_AUTO_SAVE`.
+pub fn auto_save_state() -> (&'static str, bool) {
+    if let Ok(v) = std::env::var("DOTENGRAM_AUTO_SAVE") {
+        let low = v.trim().to_ascii_lowercase();
+        if matches!(low.as_str(), "0" | "false" | "off" | "no" | "none") {
+            return ("env", false);
+        }
+        if matches!(low.as_str(), "1" | "true" | "on" | "yes" | "enabled") {
+            return ("env", true);
+        }
+    }
+    match read_auto_save_pref() {
+        Some(v) => ("config", v),
+        None => ("default", true),
+    }
+}
+
+pub fn auto_save_enabled() -> bool {
+    auto_save_state().1
+}
+
+pub fn auto_save_status_label() -> &'static str {
+    if auto_save_enabled() {
+        "on"
+    } else {
+        "off"
+    }
+}
+
+pub fn cmd_auto_save_toggle(action: &str) -> i32 {
+    match action {
+        "enable" | "on" => match write_auto_save_pref(true) {
+            Ok(()) => {
+                let (src, eff) = auto_save_state();
+                println!(
+                    "{}",
+                    json!({
+                        "cmd": "auto-save",
+                        "action": "enable",
+                        "enabled": eff,
+                        "status": auto_save_status_label(),
+                        "source": src,
+                        "config_path": auto_save_pref_path().map(|p| p.display().to_string()),
+                        "ok": true
+                    })
+                );
+                0
+            }
+            Err(e) => {
+                println!(
+                    "{}",
+                    json!({"cmd":"auto-save","action":"enable","ok":false,"error":e.to_string()})
+                );
+                1
+            }
+        },
+        "disable" | "off" => match write_auto_save_pref(false) {
+            Ok(()) => {
+                let (src, eff) = auto_save_state();
+                println!(
+                    "{}",
+                    json!({
+                        "cmd": "auto-save",
+                        "action": "disable",
+                        "enabled": eff,
+                        "status": auto_save_status_label(),
+                        "source": src,
+                        "config_path": auto_save_pref_path().map(|p| p.display().to_string()),
+                        "ok": true
+                    })
+                );
+                0
+            }
+            Err(e) => {
+                println!(
+                    "{}",
+                    json!({"cmd":"auto-save","action":"disable","ok":false,"error":e.to_string()})
+                );
+                1
+            }
+        },
+        "status" => {
+            let (src, eff) = auto_save_state();
+            println!(
+                "{}",
+                json!({
+                    "cmd": "auto-save",
+                    "action": "status",
+                    "enabled": eff,
+                    "status": auto_save_status_label(),
+                    "source": src,
+                    "config_path": auto_save_pref_path().map(|p| p.display().to_string()),
+                    "ok": true
+                })
+            );
+            0
+        }
+        _ => {
+            eprintln!("Usage: dotengram auto-save <enable|disable|status>");
+            1
+        }
+    }
+}
 
 fn find_ci(hay: &str, needle: &str) -> Option<usize> {
     let hb = hay.as_bytes();
@@ -75,6 +214,31 @@ pub fn find_cartridge(cwd: &str, cart_opt: Option<&Path>) -> Option<PathBuf> {
     let dir = Path::new(if cwd.is_empty() { "." } else { cwd });
     let loc = crate::discovery::resolve(dir, cart_opt).ok()?;
     loc.cart.is_file().then_some(loc.cart)
+}
+
+fn encode_wi_qvec(bm: &BertModel, text: &str) -> Option<[f32; WI_DIM]> {
+    let enc_s = if bm.is_egb1() {
+        format_egb1_query(text)
+    } else {
+        text.to_string()
+    };
+    let (full_v, _) = bm.encode(&enc_s);
+    if full_v.len() < WI_DIM {
+        return None;
+    }
+    let mut qbuf = [0.0f32; WI_DIM];
+    let mut n2 = 0.0f32;
+    for d in 0..WI_DIM {
+        qbuf[d] = full_v[d];
+        n2 += full_v[d] * full_v[d];
+    }
+    if full_v.len() > WI_DIM && n2 > 1e-12 {
+        let inv = 1.0f32 / n2.sqrt();
+        for v in &mut qbuf {
+            *v *= inv;
+        }
+    }
+    Some(qbuf)
 }
 
 #[derive(Default)]
@@ -142,11 +306,28 @@ fn hook_capture_save_inproc(
 
     let mut next_ver = 1i32;
     let mut superseded_cnt = 0i32;
+    let mut retired_undo: Vec<crate::undo::UndoRetired> = Vec::new();
     for b in &mut existing {
         if !b.alive {
             continue;
         }
-        if b.key == dec.derived_key || keys_should_autosupersede(&b.key, &dec.derived_key) {
+        if should_auto_supersede_captured_rule(
+            &b.key,
+            &b.text,
+            &b.scope_tags,
+            b.valid_from_epoch,
+            b.valid_until_epoch,
+            &dec.derived_key,
+            &dec.clean_text,
+            &cues.scope_tags,
+            cues.valid_from_epoch,
+            cues.valid_until_epoch,
+        ) {
+            retired_undo.push(crate::undo::UndoRetired {
+                key: b.key.clone(),
+                version: b.version,
+                preview: crate::undo::make_preview(&b.text),
+            });
             b.alive = false;
             if b.version + 1 > next_ver {
                 next_ver = b.version + 1;
@@ -196,6 +377,15 @@ fn hook_capture_save_inproc(
         return out;
     }
 
+    crate::undo::record_undo(
+        &target_jsonl,
+        (!target_cart.as_os_str().is_empty()).then_some(target_cart.as_path()),
+        &key,
+        next_ver,
+        &text,
+        retired_undo,
+    );
+
     out.saved = true;
     out.key = key;
     out.preview_text = format_preview_line(&text, 512);
@@ -208,6 +398,15 @@ pub fn cmd_hook(
     cart_opt: Option<&Path>,
     jsonl_opt: Option<&Path>,
     model_opt: Option<&Path>,
+) -> i32 {
+    cmd_hook_ex(cart_opt, jsonl_opt, model_opt, None)
+}
+
+pub fn cmd_hook_ex(
+    cart_opt: Option<&Path>,
+    jsonl_opt: Option<&Path>,
+    model_opt: Option<&Path>,
+    agent_opt: Option<&str>,
 ) -> i32 {
     let t0 = now_ms();
     let mut raw_bytes = Vec::with_capacity(8192);
@@ -235,6 +434,94 @@ pub fn cmd_hook(
         .and_then(|v| v.as_str())
         .or_else(|| obj.get("hook_event_name").and_then(|v| v.as_str()))
         .unwrap_or("");
+    let cwd = obj.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+    let session_id = obj
+        .get("session_id")
+        .or_else(|| obj.get("sessionId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let transcript_path = obj
+        .get("transcript_path")
+        .or_else(|| obj.get("transcriptPath"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let agent = detect_agent(agent_opt, obj, event);
+
+    let dir = Path::new(if cwd.is_empty() { "." } else { cwd });
+    let Ok(location) = crate::discovery::resolve(dir, cart_opt) else {
+        println!("{{}}");
+        return 0;
+    };
+
+    // Event 1: `Stop` — continuously update the ephemeral per-repo rolling handoff checkpoint.
+    if event == "Stop" {
+        let last_msg = obj
+            .get("last_assistant_message")
+            .or_else(|| obj.get("lastAssistantMessage"))
+            .and_then(|v| v.as_str());
+        if let Some(h) =
+            record_stop_handoff(&location, dir, &agent, session_id, last_msg, transcript_path)
+        {
+            crate::activity::log(&crate::activity::handoff("captured", &h.last_agent, 0));
+            if let Ok(log_p) = std::env::var("DOTENGRAM_HOOK_LOG") {
+                if !log_p.is_empty() {
+                    if let Ok(mut lf) = OpenOptions::new().create(true).append(true).open(&log_p) {
+                        let _ = writeln!(
+                            lf,
+                            "HANDOFF_STOP agent='{}' branch='{}' dirty={} ms={:.3}",
+                            h.last_agent,
+                            h.branch,
+                            h.dirty_files.len(),
+                            now_ms() - t0
+                        );
+                    }
+                }
+            }
+        }
+        println!("{{}}");
+        return 0;
+    }
+
+    // Event 2: `SessionStart` — inject the rolling handoff boot card once on session start / switch.
+    if event == "SessionStart" {
+        let Some(rh) = consume_handoff_for_session(
+            &location,
+            dir,
+            &agent,
+            session_id,
+            transcript_path,
+            true,
+        ) else {
+            println!("{{}}");
+            return 0;
+        };
+        crate::activity::log(&crate::activity::handoff(
+            "resumed",
+            &rh.agent_label,
+            rh.est_tokens,
+        ));
+        let dmode = get_display_mode();
+        let mut notice = format!("\u{25CF} DotEngram \u{00B7} {}", rh.badge_summary);
+        if dmode == 2 {
+            for pl in &rh.preview_lines {
+                notice.push_str(&format!("\n  \u{00B7} {}", format_preview_line(pl, 512)));
+            }
+        }
+        let mut root = serde_json::Map::new();
+        root.insert(
+            "hookSpecificOutput".into(),
+            serde_json::json!({
+                "hookEventName": "SessionStart",
+                "additionalContext": rh.context_block,
+            }),
+        );
+        if dmode > 0 {
+            root.insert("systemMessage".into(), notice.into());
+        }
+        println!("{}", serde_json::Value::Object(root));
+        return 0;
+    }
+
     let is_preinv = event == "PreInvocation";
     if is_preinv {
         let inv = obj
@@ -265,26 +552,13 @@ pub fn cmd_hook(
             .or_else(|| obj.get("lastUserInput").and_then(|v| v.as_str()))
             .unwrap_or("")
     };
-    let cwd = obj.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
 
     let clean_prompt = extract_clean_prompt(raw_prompt);
     let plen = clean_prompt.len();
-    if !(3..MAX_PROMPT_BYTES).contains(&plen) {
+    if !(2..MAX_PROMPT_BYTES).contains(&plen) {
         println!("{{}}");
         return 0;
     }
-
-    let dir = Path::new(if cwd.is_empty() { "." } else { cwd });
-    let Ok(location) = crate::discovery::resolve(dir, cart_opt) else {
-        println!("{{}}");
-        return 0;
-    };
-    let cart_path = &location.cart;
-
-    let model_path = model_opt
-        .filter(|p| p.is_file())
-        .map(|p| p.to_path_buf())
-        .or_else(find_default_model_path);
 
     let (sr, san) = sanitize_text(&clean_prompt);
     if sr.blocked {
@@ -292,76 +566,170 @@ pub fn cmd_hook(
         return 0;
     }
 
-    let Ok(cart) = Cartridge::load_file(cart_path) else {
+    // Check rolling handoff on first turn after an agent switch / new session within TTL.
+    let handoff_opt = consume_handoff_for_session(
+        &location,
+        dir,
+        &agent,
+        session_id,
+        transcript_path,
+        false,
+    );
+
+    if plen < 3 && handoff_opt.is_none() {
         println!("{{}}");
         return 0;
-    };
+    }
+
+    let cart_path = &location.cart;
+    let model_path = model_opt
+        .filter(|p| p.is_file())
+        .map(|p| p.to_path_buf())
+        .or_else(find_default_model_path);
+
     let qf = QueryFilter::init(None, None, true).unwrap();
 
-    // Load model ONCE and share across retrieval + Write-Intent
+    // Load model ONCE and share across primary retrieval, personal retrieval, and Write-Intent
     let hook_bm = model_path
         .as_deref()
         .and_then(|mp| BertModel::load_file(mp).ok());
 
-    let (hres, best_win) = match cart_search_long_prompt(
-        &cart,
-        hook_bm.as_ref(),
-        None,
-        &san,
-        0,
-        0,
-        Some(&qf),
-        8,
-        true,
-    ) {
-        Ok(v) => v,
-        Err(_) => {
-            println!("{{}}");
-            return 0;
-        }
-    };
+    let mut primary_hits: Vec<DualHit> = Vec::new();
+    let mut hres = EgbSearchRes::default();
+    let mut best_win = String::new();
+    let mut alt_bm: Option<BertModel> = None;
+    let mut alt_model_path: Option<PathBuf> = None;
 
-    let focus_q = if !best_win.is_empty() {
-        best_win.as_str()
-    } else {
-        san.as_str()
-    };
-    let nfloor = cart.noise.noise_floor;
+    if plen >= 3 {
+        if let Ok(mut cart) = Cartridge::load_file(cart_path) {
+            // Resolve MDL1 embedding-space mismatch seamlessly before searching:
+            // 1) Writable cartridge with existing JSONL -> auto-recompile once with the active model.
+            // 2) Read-only mount / missing JSONL -> load matching installed model from ~/.dotengram/models/ if available.
+            // 3) Otherwise -> fall through cleanly to lexical fast-path fallback.
+            if cart.has_model_meta && cart.k_dim > 0 {
+                if let Some(ref bm) = hook_bm {
+                    if !cart.matches_model(bm) {
+                        let recompile_src: Option<PathBuf> = if location.kind == "personal" {
+                            location.source.clone().filter(|p| p.is_file())
+                        } else if let Ok((source, target)) = location.writable() {
+                            let eff_src = jsonl_opt.map(|p| p.to_path_buf()).unwrap_or(source);
+                            if target == *cart_path && eff_src.is_file() {
+                                Some(eff_src)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
 
-    let keep1 = if hres.n == 0 {
-        0
-    } else if hres.used_neural {
-        let bg_base = 0.78 * hres.cos_bg_mean;
-        let exc: Vec<f32> = hres.scores[..hres.n]
-            .iter()
-            .map(|&s| (s - bg_base).max(0.0))
-            .collect();
-        select_neural_elbow_k(&exc, DEFAULT_ELBOW_RAT, ADAPTIVE_MAX_K)
-    } else {
-        select_elbow_k(&hres.scores[..hres.n], nfloor, DEFAULT_ELBOW_RAT, ADAPTIVE_MAX_K)
-    };
+                        if let Some(src_jsonl) = recompile_src {
+                            if compile_jsonl_preserving_model(
+                                &src_jsonl,
+                                cart_path,
+                                model_path.as_deref(),
+                            )
+                            .is_ok()
+                            {
+                                if let Ok(reloaded) = Cartridge::load_file(cart_path) {
+                                    cart = reloaded;
+                                }
+                            }
+                        } else if let Some(mp) =
+                            find_matching_installed_model(cart.model_magic, &cart.model_sha256)
+                        {
+                            if let Ok(matched_bm) = BertModel::load_file(&mp) {
+                                alt_bm = Some(matched_bm);
+                                alt_model_path = Some(mp);
+                            }
+                        }
+                    }
+                }
+            }
 
-    let mut out_slots: Vec<usize> = Vec::new();
-    let mut tot_toks = 0usize;
-    for &id in &hres.ids[..keep1] {
-        if out_slots.len() >= MULTIHOP_MAX_OUT || id < 0 || (id as usize) >= cart.n_slots() {
-            break;
+            let search_bm = alt_bm.as_ref().or(hook_bm.as_ref());
+            if let Ok((res, bw)) = cart_search_long_prompt(
+                &cart,
+                search_bm,
+                None,
+                &san,
+                0,
+                0,
+                Some(&qf),
+                8,
+                true,
+            ) {
+                hres = res;
+                best_win = bw;
+                let nfloor = cart.noise.noise_floor;
+                let keep1 = if hres.n == 0 {
+                    0
+                } else if hres.used_neural {
+                    let bg_base = if cart.n_slots() < 8 {
+                        (0.78 * hres.cos_bg_mean).min(0.28)
+                    } else {
+                        0.78 * hres.cos_bg_mean
+                    };
+                    let exc: Vec<f32> = hres.scores[..hres.n]
+                        .iter()
+                        .map(|&s| (s - bg_base).max(0.0))
+                        .collect();
+                    select_neural_elbow_k(&exc, DEFAULT_ELBOW_RAT, ADAPTIVE_MAX_K)
+                } else {
+                    select_elbow_k(
+                        &hres.scores[..hres.n],
+                        nfloor,
+                        DEFAULT_ELBOW_RAT,
+                        ADAPTIVE_MAX_K,
+                    )
+                };
+
+                for idx_i in 0..keep1 {
+                    let id = hres.ids[idx_i];
+                    if primary_hits.len() >= MULTIHOP_MAX_OUT
+                        || id < 0
+                        || (id as usize) >= cart.n_slots()
+                    {
+                        break;
+                    }
+                    let tp = cart.slot_text(id as usize);
+                    let (hsr, _) = sanitize_text(tp);
+                    if hsr.blocked || tp.is_empty() {
+                        continue;
+                    }
+                    primary_hits.push(DualHit {
+                        sym: cart.slot_sym(id as usize).to_string(),
+                        text: tp.to_string(),
+                        score: hres.scores[idx_i],
+                        is_personal: false,
+                    });
+                }
+            }
         }
-        let tp = cart.slot_text(id as usize);
-        let (hsr, _) = sanitize_text(tp);
-        if hsr.blocked {
-            continue;
-        }
-        let bt = est_tokens(tp);
-        if !out_slots.is_empty() && tot_toks + bt > MAX_TOKENS_HARD {
-            break;
-        }
-        out_slots.push(id as usize);
-        tot_toks += bt;
     }
 
-    let csyms: Vec<&str> = out_slots.iter().map(|&s| cart.slot_sym(s)).collect();
-    let out_ptrs: Vec<&str> = out_slots.iter().map(|&s| cart.slot_text(s)).collect();
+    // Dual-layer retrieval: ALWAYS stack `~/.dotengram/me.engram` when present and distinct from primary.
+    let personal_hits = if plen >= 3 {
+        search_personal_layer(
+            cart_path,
+            hook_bm.as_ref(),
+            model_path.as_deref(),
+            &san,
+            Some(&qf),
+            4,
+            DEFAULT_ELBOW_RAT,
+            true,
+            true,
+        )
+        .1
+    } else {
+        Vec::new()
+    };
+
+    let (mut merged_hits, mut tot_toks) =
+        merge_dual_hits(primary_hits, personal_hits, MULTIHOP_MAX_OUT, MAX_TOKENS_HARD);
+
+    let csyms: Vec<&str> = merged_hits.iter().map(|h| h.sym.as_str()).collect();
+    let out_ptrs: Vec<&str> = merged_hits.iter().map(|h| h.text.as_str()).collect();
     let (out_conf, _) = scan_conflict_badges_fast(&csyms, &out_ptrs);
 
     let br = if !out_ptrs.is_empty() {
@@ -370,16 +738,37 @@ pub fn cmd_hook(
         Default::default()
     };
     if br.blocked {
-        out_slots.clear();
+        merged_hits.clear();
         tot_toks = 0;
     }
 
+    let focus_q = if !best_win.is_empty() {
+        best_win.as_str()
+    } else {
+        san.as_str()
+    };
+
+    let search_bm = alt_bm.as_ref().or(hook_bm.as_ref());
+    let search_model_path = alt_model_path.as_deref().or(model_path.as_deref());
+
     // 3-Band Neural Write-Intent using already-loaded model + sibling `.wi.bin`
+    // + Guarded compound-prompt span extraction (0 extra encodes on normal turns, <= 4 max)
     let mut wir = WriteIntentResult::default();
-    if !br.blocked {
-        let wi_head = if hook_bm.is_some() {
-            model_path
-                .as_deref()
+    let mut save_candidate_text: Option<String> = None;
+    let mut save_from_compound = false;
+    if plen >= 3 && !br.blocked {
+        let wi_bm = if hres.has_qvec {
+            search_bm
+        } else {
+            hook_bm.as_ref()
+        };
+        let wi_mp = if hres.has_qvec {
+            search_model_path
+        } else {
+            model_path.as_deref()
+        };
+        let wi_head = if wi_bm.is_some() {
+            wi_mp
                 .and_then(find_sibling_wi_head)
                 .and_then(|wp| WriteIntentHead::load_file(&wp))
         } else {
@@ -396,25 +785,9 @@ pub fn cmd_hook(
                 if hres.has_qvec {
                     wi_qbuf = hres.qvec;
                     has_wi_qv = true;
-                } else if let Some(ref bm) = hook_bm {
-                    let enc_s = if bm.is_egb1() {
-                        format_egb1_query(focus_q)
-                    } else {
-                        focus_q.to_string()
-                    };
-                    let (full_v, _) = bm.encode(&enc_s);
-                    if full_v.len() >= WI_DIM {
-                        let mut n2 = 0.0f32;
-                        for d in 0..WI_DIM {
-                            wi_qbuf[d] = full_v[d];
-                            n2 += full_v[d] * full_v[d];
-                        }
-                        if full_v.len() > WI_DIM && n2 > 1e-12 {
-                            let inv = 1.0f32 / n2.sqrt();
-                            for v in &mut wi_qbuf {
-                                *v *= inv;
-                            }
-                        }
+                } else if let Some(bm) = wi_bm {
+                    if let Some(qb) = encode_wi_qvec(bm, focus_q) {
+                        wi_qbuf = qb;
                         has_wi_qv = true;
                     }
                 }
@@ -426,24 +799,57 @@ pub fn cmd_hook(
             if has_wi_qv { Some(&wi_qbuf) } else { None },
             wi_head.as_ref(),
         );
+
+        // Guarded compound-prompt span extraction (Mode A dilution rescue + Mode B prefix cleanup)
+        if let (Some(wh), Some(bm)) = (wi_head.as_ref(), wi_bm) {
+            if has_wi_qv && wh.enabled && wh.is_3class && plen <= 600 {
+                let full_probs = wh.probs_3class(&wi_qbuf);
+                if let Some(comp) =
+                    evaluate_compound_wi(&clean_prompt, full_probs, wh, |span_txt| {
+                        encode_wi_qvec(bm, span_txt)
+                    })
+                {
+                    if comp.rescued {
+                        wir.score = comp.span_score;
+                        wir.band = WI_BAND_CLEAR;
+                        wir.band_name = "clear_auto";
+                        wir.nudge = 1;
+                        wir.used_head = true;
+                        wir.reason = "neural_3class_compound_span";
+                        wir.nudge_text = Some(WI_NUDGE_TEXT);
+                    }
+                    save_candidate_text = Some(comp.span_text);
+                    save_from_compound = true;
+                }
+            }
+        }
     }
+    drop(alt_bm);
     drop(hook_bm);
 
     // 3-Band Auto-Save (>= 0.80 direct in-process save; 0.45..0.79 agent nudge)
-    let auto_save_on = std::env::var("ENGRAM_AUTO_SAVE")
-        .map(|v| v != "0")
-        .unwrap_or(true);
+    let auto_save_on = auto_save_enabled();
     let mut cap_out = CaptureSaveOutcome::default();
     let mut cap_vetoed = false;
     if wir.score >= 0.80 && auto_save_on && plen <= 600 {
-        if let Ok((source, target)) = location.writable() {
-            cap_out = hook_capture_save_inproc(
-            jsonl_opt.unwrap_or(&source),
-            &target,
-            model_path.as_deref(),
-            &clean_prompt,
-            wir.used_head,
-            );
+        let whole_prompt_safe = !save_from_compound || !compound_context_veto(&clean_prompt);
+        if whole_prompt_safe {
+            let text_to_save = save_candidate_text
+                .as_deref()
+                .unwrap_or(clean_prompt.as_str());
+            if !save_from_compound
+                || !sanitize_bundle(&[clean_prompt.as_str(), text_to_save]).blocked
+            {
+                if let Ok((source, target)) = location.writable() {
+                    cap_out = hook_capture_save_inproc(
+                        jsonl_opt.unwrap_or(&source),
+                        &target,
+                        model_path.as_deref(),
+                        text_to_save,
+                        wir.used_head,
+                    );
+                }
+            }
         }
         if !cap_out.saved {
             cap_vetoed = true;
@@ -452,14 +858,16 @@ pub fn cmd_hook(
     let has_nudge = !cap_out.saved && !cap_vetoed && (wir.nudge > 0 || wir.score >= 0.45);
     let ms = now_ms() - t0;
 
-    if let Ok(log_p) = std::env::var("ENGRAM_HOOK_LOG") {
+    if let Ok(log_p) = std::env::var("DOTENGRAM_HOOK_LOG") {
         if !log_p.is_empty() {
             if let Ok(mut lf) = OpenOptions::new().create(true).append(true).open(&log_p) {
                 let _ = writeln!(
                     lf,
-                    "INJECT event='{}' blocks={} wi={:.2} head={} saved='{}' ver={} sup={} ms={:.3}",
+                    "INJECT event='{}' agent='{}' handoff={} blocks={} wi={:.2} head={} saved='{}' ver={} sup={} ms={:.3}",
                     event,
-                    out_slots.len(),
+                    agent,
+                    if handoff_opt.is_some() { 1 } else { 0 },
+                    merged_hits.len(),
                     wir.score,
                     if wir.used_head { 1 } else { 0 },
                     cap_out.key,
@@ -471,7 +879,7 @@ pub fn cmd_hook(
         }
     }
 
-    if out_slots.is_empty() && !cap_out.saved && !has_nudge {
+    if merged_hits.is_empty() && !cap_out.saved && !has_nudge && handoff_opt.is_none() {
         println!("{{}}");
         return 0;
     }
@@ -487,7 +895,7 @@ pub fn cmd_hook(
         ""
     };
 
-    let n_out = out_slots.len();
+    let n_out = merged_hits.len();
     let status_parts = if n_out > 0 && !save_action.is_empty() {
         format!(
             "recalled {} {}, {}",
@@ -505,21 +913,36 @@ pub fn cmd_hook(
         save_action.to_string()
     };
 
-    let badge_line = if !status_parts.is_empty() {
-        format!("\u{25CF} DotEngram \u{00B7} {} ({:.2} ms)", status_parts, ms)
-    } else {
-        String::new()
+    let badge_line = match (&handoff_opt, !status_parts.is_empty()) {
+        (Some(rh), true) => format!(
+            "\u{25CF} DotEngram \u{00B7} {} \u{00B7} {} ({:.2} ms)",
+            rh.badge_summary, status_parts, ms
+        ),
+        (Some(rh), false) => format!("\u{25CF} DotEngram \u{00B7} {}", rh.badge_summary),
+        (None, true) => format!("\u{25CF} DotEngram \u{00B7} {} ({:.2} ms)", status_parts, ms),
+        (None, false) => String::new(),
     };
 
     let mut ctx = String::new();
+    if let Some(ref rh) = handoff_opt {
+        ctx.push_str(&rh.context_block);
+        crate::activity::log(&crate::activity::handoff(
+            "resumed",
+            &rh.agent_label,
+            rh.est_tokens,
+        ));
+    }
     if n_out > 0 {
+        if !ctx.is_empty() {
+            ctx.push_str("\n\n");
+        }
         ctx.push_str("[DotEngram Memory \u{2014} auto-retrieved locally]");
-        for (i, &si) in out_slots.iter().enumerate() {
+        for (i, hit) in merged_hits.iter().enumerate() {
             ctx.push_str("\n- ");
             if out_conf[i] {
                 ctx.push_str("[\u{26A0}\u{FE0F} conflict] ");
             }
-            ctx.push_str(cart.slot_text(si));
+            ctx.push_str(&hit.text);
         }
     }
     if has_nudge {
@@ -527,29 +950,41 @@ pub fn cmd_hook(
             ctx.push('\n');
         }
         ctx.push_str(&format!(
-            "[DotEngram Memory Nudge] The user may have stated a persistent decision or preference (score {:.2}). Ask the user for confirmation before saving it via engram_remember.",
+            "[DotEngram Memory Nudge] The user may have stated a persistent decision or preference (score {:.2}). Ask the user for confirmation before saving it via dotengram_remember.",
             wir.score
         ));
     }
 
     if n_out > 0 {
-        let keys: Vec<_> = out_slots.iter().map(|&i| cart.slot_sym(i)).collect();
+        let keys: Vec<&str> = merged_hits.iter().map(|h| h.sym.as_str()).collect();
         crate::activity::log(&crate::activity::recalled(&keys, tot_toks, ms));
     }
     if cap_out.saved {
-        let action = if cap_out.superseded > 0 { "updated" } else { "saved" };
+        let action = if cap_out.superseded > 0 {
+            "updated"
+        } else {
+            "saved"
+        };
         crate::activity::log(&crate::activity::mutation(action, &cap_out.key));
     }
 
     // Display modes affect only host output, never the injected context.
     let mut notice = badge_line;
     if dmode == 2 {
-        for &si in &out_slots {
-            let prev = format_preview_line(cart.slot_text(si), 512);
-            notice.push_str(&format!("\n  · {}", prev));
+        if let Some(ref rh) = handoff_opt {
+            for pl in &rh.preview_lines {
+                notice.push_str(&format!("\n  \u{00B7} {}", format_preview_line(pl, 512)));
+            }
+        }
+        for hit in &merged_hits {
+            let prev = format_preview_line(&hit.text, 512);
+            notice.push_str(&format!("\n  \u{00B7} {}", prev));
         }
         if cap_out.saved {
-            notice.push_str(&format!("\n  · {}", format_preview_line(&cap_out.preview_text, 512)));
+            notice.push_str(&format!(
+                "\n  \u{00B7} {}",
+                format_preview_line(&cap_out.preview_text, 512)
+            ));
         }
     }
 
@@ -566,11 +1001,18 @@ pub fn cmd_hook(
     } else {
         let mut root = serde_json::Map::new();
         if !ctx.is_empty() {
-            let name = if event == "BeforeAgent" { "BeforeAgent" } else { "UserPromptSubmit" };
-            root.insert("hookSpecificOutput".into(), serde_json::json!({
-                "hookEventName": name,
-                "additionalContext": ctx,
-            }));
+            let name = if event == "BeforeAgent" {
+                "BeforeAgent"
+            } else {
+                "UserPromptSubmit"
+            };
+            root.insert(
+                "hookSpecificOutput".into(),
+                serde_json::json!({
+                    "hookEventName": name,
+                    "additionalContext": ctx,
+                }),
+            );
         }
         if dmode > 0 && !notice.is_empty() {
             root.insert("systemMessage".into(), notice.into());

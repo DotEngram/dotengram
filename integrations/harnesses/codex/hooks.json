@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "engram hook",
+            "command": "dotengram hook --agent codex",
             "timeout": 5
           }
         ]

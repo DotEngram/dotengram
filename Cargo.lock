@@ -88,6 +88,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotengram"
+version = "1.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "flate2",
+ "getrandom",
+ "libc",
+ "libm",
+ "memmap2",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "ed25519"
 version = "2.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -107,20 +121,6 @@ dependencies = [
  "rand_core",
  "sha2",
  "subtle",
-]
-
-[[package]]
-name = "engram"
-version = "1.0.0"
-dependencies = [
- "ed25519-dalek",
- "flate2",
- "getrandom",
- "libc",
- "libm",
- "memmap2",
- "serde_json",
- "sha2",
 ]
 
 [[package]]

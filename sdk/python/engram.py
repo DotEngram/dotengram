@@ -1,10 +1,10 @@
 """Zero-Dependency Python SDK for `.engram` (SQLite for LLM Memory).
 
-Wraps the single-file pure-Rust `engram` CLI binary with zero third-party dependencies.
+Wraps the single-file pure-Rust `dotengram` CLI binary with zero third-party dependencies.
 
 3-line usage:
-    from engram import Engram
-    mem = Engram("./.engram/project.engram")
+    from dotengram import Engram
+    mem = Engram("./.dotengram/project.engram")
     prompt = mem.enrich("Why is my retry header stripped on redirect?")
 """
 
@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 
 class Engram:
-    """Zero-dependency Python wrapper around the pure-Rust `engram` CLI."""
+    """Zero-dependency Python wrapper around the pure-Rust `dotengram` CLI."""
 
     def __init__(
         self,
@@ -31,7 +31,7 @@ class Engram:
         self.cartridge = Path(cartridge_path)
         self.jsonl = Path(jsonl_path) if jsonl_path else self.cartridge.with_name("blocks.jsonl")
         self.model = Path(model_path) if model_path else None
-        self.binary = str(binary) if binary else (shutil.which("engram") or "./engram")
+        self.binary = str(binary) if binary else (shutil.which("dotengram") or "./dotengram")
 
     def close(self) -> None:
         """No-op for context-manager compatibility."""
@@ -83,7 +83,7 @@ class Engram:
         org_cartridge: Optional[str | Path] = None,
         org_pubkey: Optional[str | Path] = None,
     ) -> Dict[str, Any]:
-        """Retrieve relevant memory blocks via the pure-Rust `engram` engine."""
+        """Retrieve relevant memory blocks via the pure-Rust `dotengram` engine."""
         extra: List[str] = []
         if self.model:
             extra += ["--model", str(self.model)]
@@ -165,7 +165,7 @@ class Engram:
         valid_until: Optional[str] = None,
         recompile: bool = True,
     ) -> Dict[str, Any]:
-        """Import multi-format prose/docs (.md/.tex/.csv/.ipynb/.html/.pdf/.docx/.txt) via `engram import`."""
+        """Import multi-format prose/docs (.md/.tex/.csv/.ipynb/.html/.pdf/.docx/.txt) via `dotengram import`."""
         args = ["import", str(input_path), str(self.jsonl)]
         if scope:
             args += ["--scope", scope]
@@ -179,7 +179,7 @@ class Engram:
         return res
 
     def compile(self, *, genswap_dir: Optional[str | Path] = None, genswap_prefix: str = "project") -> Dict[str, Any]:
-        """Compile human-readable `.engram/blocks.jsonl` into a binary `.engram` cartridge in milliseconds."""
+        """Compile human-readable `.dotengram/blocks.jsonl` into a binary `.engram` cartridge in milliseconds."""
         args = ["compile", str(self.jsonl), str(self.cartridge)]
         if self.model:
             args += ["--model", str(self.model)]
@@ -192,7 +192,7 @@ class Engram:
         return self._run_json(["forget", str(self.cartridge), str(int(slot_id))])
 
     def ci_check(self) -> Dict[str, Any]:
-        """Scan `.engram/blocks.jsonl` for prompt injections, homoglyphs, ANSI escapes, and split-rule collusion."""
+        """Scan `.dotengram/blocks.jsonl` for prompt injections, homoglyphs, ANSI escapes, and split-rule collusion."""
         return self._run_json(["ci-check", str(self.jsonl)], check=False)
 
     def doctor(self, repo_dir: str | Path = ".") -> Dict[str, Any]:

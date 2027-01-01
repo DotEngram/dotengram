@@ -4,7 +4,8 @@ use std::path::Path;
 
 use crate::capture::{evaluate_sanitized_ex, speech_guard_reason, starts_with_ci};
 use crate::hash::fp16_to_fp32;
-use crate::security::sanitize_text;
+use crate::security::{sanitize_bundle, sanitize_text};
+use crate::supersede::sup_has_word;
 
 pub const WI_DIM: usize = 256;
 pub const WI_HEAD_BYTES: usize = (WI_DIM + 1) * 4; // 1,028 bytes (WI1F legacy)
@@ -14,9 +15,9 @@ pub const WI_BAND_CONFIRM: i32 = 1;
 pub const WI_BAND_CLEAR: i32 = 2;
 
 pub const WI_NUDGE_TEXT: &str =
-    "[engram: persistent update detected \u{2014} call engram_remember(key, rule) to save this change]";
+    "[dotengram: persistent update detected \u{2014} call dotengram_remember(key, rule) or run 'dotengram remember' to save this change]";
 pub const WI_CONFIRM_TEXT: &str =
-    "[engram: borderline update \u{2014} confirm with user before saving]";
+    "[dotengram: borderline update \u{2014} confirm with user before saving via dotengram_remember or 'dotengram remember']";
 
 #[derive(Debug, Clone)]
 pub struct WriteIntentHead {
@@ -321,6 +322,274 @@ fn borderline_cue(low: &str) -> bool {
     BORD_CUES.iter().any(|c| low.contains(c))
 }
 
+fn has_standing_durability_cue(low: &str) -> bool {
+    const DURABLE: &[&str] = &[
+        "always",
+        "never",
+        "from now on",
+        "going forward",
+        "remember",
+        "don't forget",
+        "do not forget",
+        "rule:",
+        "policy:",
+        "correction:",
+        "reminder:",
+        "important:",
+        "standing rule",
+        "in this repo",
+        "in this project",
+        "in this codebase",
+        "for this repo",
+        "for this project",
+        "across this repo",
+        "across the repo",
+        "across the codebase",
+        "across every",
+        "all future",
+        "for future",
+        "by default",
+        "as a default",
+        "our default",
+        "our standard",
+        "our policy",
+        "our convention",
+        "my preference",
+        "i prefer",
+        "we prefer",
+        "we always",
+        "we never",
+        "we switched",
+        "we migrated",
+        "we moved",
+        "we replaced",
+        "no longer",
+        "stop using",
+        "stopped using",
+        "don't use",
+        "do not use",
+        "must always",
+        "must never",
+        "must not",
+        "strictly",
+        "forbidden",
+        "prohibited",
+        "deprecated",
+        "anymore",
+        "permanently",
+        "exclusively",
+        "solely",
+        "whenever",
+    ];
+    if DURABLE.iter().any(|c| {
+        if c.contains(' ') || c.contains(':') || c.contains('\'') {
+            low.contains(c)
+        } else {
+            sup_has_word(low, c)
+        }
+    }) {
+        return true;
+    }
+    sup_has_word(low, "every")
+}
+
+fn has_local_demonstrative_target(low: &str) -> bool {
+    const GLOBAL_OR_CLAUSE_WORDS: &[&str] = &[
+        "repo",
+        "repository",
+        "project",
+        "codebase",
+        "workspace",
+        "rule",
+        "policy",
+        "preference",
+        "convention",
+        "standard",
+        "setting",
+        "team",
+        "org",
+        "organization",
+        "company",
+        "machine",
+        "laptop",
+        "computer",
+        "environment",
+        "week",
+        "month",
+        "year",
+        "quarter",
+        "version",
+        "release",
+        "is",
+        "was",
+        "are",
+        "were",
+        "should",
+        "must",
+        "will",
+        "would",
+        "can",
+        "cannot",
+        "has",
+        "have",
+        "means",
+        "way",
+        "change",
+        "update",
+        "decision",
+        "guideline",
+        "constraint",
+        "requirement",
+        "invariant",
+        "principle",
+        "check",
+        "that",
+        "what",
+        "why",
+        "how",
+        "when",
+        "where",
+        "for",
+        "to",
+        "in",
+        "on",
+        "of",
+        "with",
+        "from",
+        "and",
+        "or",
+    ];
+    let bytes = low.as_bytes();
+    for dem in ["this", "these"] {
+        let db = dem.as_bytes();
+        let mut i = 0usize;
+        while i + db.len() < bytes.len() {
+            if &bytes[i..i + db.len()] == db {
+                let l_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+                let r_ok = bytes[i + db.len()].is_ascii_whitespace();
+                if l_ok && r_ok {
+                    let mut j = i + db.len();
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let ws = j;
+                    while j < bytes.len()
+                        && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'-' | b'_'))
+                    {
+                        j += 1;
+                    }
+                    if j > ws {
+                        let next_w = &low[ws..j];
+                        if next_w.len() >= 2 && !GLOBAL_OR_CLAUSE_WORDS.contains(&next_w) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Detects one-off local coding/UI/CLI/refactor/debug requests that lack standing/durable policy
+/// cues so they downgrade from silent auto-save (`clear_auto`) to `borderline_confirm` (nudge/ask).
+pub fn is_likely_oneoff_coding_task(low: &str) -> bool {
+    if has_standing_durability_cue(low) {
+        return false;
+    }
+    if has_local_demonstrative_target(low) {
+        return true;
+    }
+    // One-off "use <tool/pattern> to <action>" / "use a/an <thing>" / "use <X> here"
+    if starts_with_ci(low, "use ")
+        && (starts_with_ci(low, "use a ")
+            || starts_with_ci(low, "use an ")
+            || sup_has_word(low, "here")
+            || low.contains(" to "))
+    {
+        return true;
+    }
+    const ONEOFF_LEAD_VERBS: &[&str] = &[
+        "center ",
+        "align ",
+        "animate ",
+        "hide ",
+        "resize ",
+        "truncate ",
+        "position ",
+        "convert ",
+        "extract ",
+        "inline ",
+        "split ",
+        "rename ",
+        "tar ",
+        "zip ",
+        "gzip ",
+        "unzip ",
+        "grep ",
+        "sed ",
+        "awk ",
+        "find all ",
+        "sort ",
+        "filter out ",
+        "group ",
+        "join ",
+        "pivot ",
+        "export this ",
+        "export the ",
+        "print the ",
+        "add a ",
+        "add an ",
+        "create a ",
+        "create an ",
+        "write a ",
+        "write an ",
+        "build a ",
+        "make a ",
+        "make the ",
+        "make this ",
+        "give this ",
+        "update the ",
+        "change the ",
+        "fix the ",
+        "fix this ",
+        "debug ",
+        "profile ",
+        "benchmark ",
+        "refactor ",
+        "rewrite ",
+        "optimize ",
+        "simplify ",
+        "clean up ",
+        "remove the ",
+        "delete the ",
+        "kill the ",
+        "restart ",
+        "check why ",
+        "explain ",
+        "summarize ",
+        "debounce ",
+        "throttle ",
+        "memoize ",
+        "wrap ",
+        "mock ",
+        "stub ",
+        "retry ",
+        "paginate ",
+        "squash ",
+        "rebase ",
+        "cherry-pick ",
+        "parse ",
+        "strip ",
+        "backfill ",
+        "patch ",
+        "capture stderr",
+        "compress ",
+    ];
+    ONEOFF_LEAD_VERBS.iter().any(|v| starts_with_ci(low, v))
+}
+
 pub fn write_intent_eval(
     prompt: &str,
     sec_already_clean: bool,
@@ -392,6 +661,7 @@ pub fn write_intent_eval(
         return res;
     }
 
+
     // Pure-AI 3-class WI2F path
     if let (Some(h), Some(qv)) = (head, q_vec) {
         if h.enabled && h.is_3class && qv.len() == WI_DIM {
@@ -399,12 +669,14 @@ pub fn write_intent_eval(
             res.used_head = true;
             let is_q = ends_with_qmark(&low);
             let is_risk = is_high_risk_policy(&low);
+            let is_oneoff_task =
+                !is_q && !is_risk && p2 >= 0.62 && is_likely_oneoff_coding_task(&low);
             let (final_s, rsn) = if is_q {
                 (0.14 * (p1 + p2), "question_suppressed")
-            } else if p2 >= 0.62 && !is_risk {
+            } else if p2 >= 0.62 && !is_risk && !is_oneoff_task {
                 let s = (0.80 + 0.19 * ((p2 - 0.62) / 0.38)).min(0.99);
                 (s, "neural_3class_clear")
-            } else if (p1 + p2) >= 0.48 || (p2 >= 0.62 && is_risk) {
+            } else if (p1 + p2) >= 0.48 || (p2 >= 0.62 && (is_risk || is_oneoff_task)) {
                 let mut s = 0.45 + 0.33 * (((p1 + p2) - 0.48) / 0.52);
                 if s < 0.45 {
                     s = 0.55;
@@ -416,6 +688,8 @@ pub fn write_intent_eval(
                     s,
                     if is_risk {
                         "consequential_policy_requires_confirm"
+                    } else if is_oneoff_task {
+                        "oneoff_task_requires_confirm"
                     } else {
                         "neural_3class_nudge"
                     },
@@ -573,4 +847,433 @@ pub fn write_intent_eval(
         res.nudge_text = None;
     }
     res
+}
+
+// =========================================================================
+// Guarded Compound-Prompt Sentence/Clause Span Extraction (v1.0.0)
+// =========================================================================
+
+pub const COMPOUND_MIN_BYTES: usize = 32;
+pub const COMPOUND_MAX_BYTES: usize = 600;
+pub const COMPOUND_TRIGGER_MIN_P_CLEAR: f32 = 0.09;
+pub const COMPOUND_TRIGGER_MAX_P_NUDGE: f32 = 0.40;
+pub const COMPOUND_RESCUE_MIN_P_CLEAR: f32 = 0.78;
+pub const COMPOUND_RESCUE_MAX_P_NUDGE: f32 = 0.18;
+pub const COMPOUND_RESCUE_MIN_GAIN: f32 = 0.12;
+pub const COMPOUND_RESCUE_COMP_MIN_P_IGN: f32 = 0.55;
+pub const COMPOUND_RESCUE_COMP_MAX_P_CLEAR: f32 = 0.30;
+pub const COMPOUND_STRIP_MIN_P_CLEAR: f32 = 0.72;
+pub const COMPOUND_MAX_SPAN_CANDIDATES: usize = 3; // +1 complement check = <=4 extra encodes max
+
+#[derive(Debug, Clone)]
+pub struct CompoundWiDecision {
+    pub rescued: bool,
+    pub span_text: String,
+    pub span_score: f32,
+    pub span_p_clear: f32,
+    pub encodes_used: usize,
+}
+
+fn is_log_or_code_text(low: &str) -> bool {
+    let nl_cnt = low.bytes().filter(|&b| b == b'\n').count();
+    nl_cnt >= 3
+        || low.contains("traceback (most recent")
+        || low.contains("exception in thread")
+        || low.contains("```")
+        || low.contains("error[e0")
+        || low.contains("panic: runtime")
+        || low.contains("segmentation fault")
+}
+
+/// Whole-prompt and span-level context-framing veto.
+/// If ANY sarcasm, hypothetical, quoted/third-party attribution, rejected proposal,
+/// tentative hedge, high-risk policy, or trailing question appears, compound span
+/// extraction is strictly forbidden so context can never be stripped out.
+pub fn compound_context_veto(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || ends_with_qmark(trimmed) {
+        return true;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    is_log_or_code_text(&low)
+        || is_high_risk_policy(&low)
+        || speech_guard_reason(&low, false).is_some()
+        || borderline_cue(&low)
+}
+
+/// Prefix/complement-specific veto preventing attribution colons, quotation wrappers,
+/// or policy-opinion questions from being stripped off a trailing statement.
+pub fn compound_prefix_veto(prefix: &str) -> bool {
+    let p = prefix.trim();
+    if p.is_empty() {
+        return true;
+    }
+    if p.ends_with(':') || p.ends_with('\u{FF1A}') {
+        return true;
+    }
+    if p.contains('"')
+        || p.contains('\u{00AB}')
+        || p.contains('\u{00BB}')
+        || p.contains('\u{300C}')
+        || p.contains('\u{300D}')
+        || p.contains('\u{201C}')
+        || p.contains('\u{201D}')
+    {
+        return true;
+    }
+    let low = p.to_ascii_lowercase();
+    if ends_with_qmark(p) {
+        // Never strip a question asking whether to adopt/evaluate a rule.
+        const POLICY_Q: &[&str] = &[
+            "what do you think",
+            "should we",
+            "would you recommend",
+            "what if",
+            "do you agree",
+            "is it a good idea",
+            "adopt this",
+            "this rule",
+            "this policy",
+        ];
+        if POLICY_Q.iter().any(|q| low.contains(q)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn clean_isolated_span(raw: &str) -> String {
+    let mut s = raw.trim();
+    const FILLERS: &[&str] = &[
+        "also, ",
+        "also ",
+        "by the way, ",
+        "by the way ",
+        "btw, ",
+        "btw ",
+        "oh and ",
+        "oh, ",
+        "and also ",
+    ];
+    let mut changed = true;
+    while changed && !s.is_empty() {
+        changed = false;
+        for &f in FILLERS {
+            if starts_with_ci(s, f) {
+                s = s[f.len()..].trim_start();
+                changed = true;
+                break;
+            }
+        }
+    }
+    let mut out = s.to_string();
+    if let Some(first) = out.as_bytes().first().copied() {
+        if first.is_ascii_lowercase() {
+            // Safe because first byte is single-byte ASCII.
+            unsafe {
+                out.as_bytes_mut()[0] = first.to_ascii_uppercase();
+            }
+        }
+    }
+    out
+}
+
+fn split_sentences_multilingual(text: &str) -> Vec<String> {
+    let s = text.trim();
+    if s.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut iter = s.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        let next_idx = idx + ch.len_utf8();
+        let is_cjk_or_indic_end = matches!(ch, '\u{3002}' | '\u{FF01}' | '\u{FF1F}' | '\u{0964}');
+        let is_ascii_end = matches!(ch, '.' | '!' | '?' | ';')
+            && iter
+                .peek()
+                .map(|&(_, nc)| nc.is_whitespace())
+                .unwrap_or(false);
+
+        let mut split_here = is_cjk_or_indic_end || is_ascii_end;
+        if split_here && ch == '.' {
+            // Avoid splitting abbreviations like `e.g.`, `i.e.`, `vs.`, `etc.`, `v1.`
+            let seg = s[start..idx].trim_end();
+            let last_tok = seg.rsplit(|c: char| c.is_whitespace()).next().unwrap_or("");
+            let lt_low = last_tok.to_ascii_lowercase();
+            if lt_low.len() <= 1
+                || matches!(
+                    lt_low.as_str(),
+                    "e.g" | "i.e" | "vs" | "etc" | "mr" | "ms" | "dr" | "no"
+                )
+            {
+                split_here = false;
+            }
+        }
+
+        if split_here {
+            let piece = s[start..next_idx].trim();
+            if !piece.is_empty() {
+                out.push(piece.to_string());
+            }
+            while let Some(&(_, nc)) = iter.peek() {
+                if nc.is_whitespace() {
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            start = iter.peek().map(|&(ni, _)| ni).unwrap_or(s.len());
+        }
+    }
+    if start < s.len() {
+        let tail = s[start..].trim();
+        if !tail.is_empty() {
+            out.push(tail.to_string());
+        }
+    }
+    out
+}
+
+fn find_clause_split_in_sentence(sent: &str) -> Option<(String, String)> {
+    let low = sent.to_ascii_lowercase();
+
+    // 1. Explicit transitional separators: `, also `, `, and also `, ` — `, ` -- `
+    for sep in [", and also ", ", also ", " \u{2014} ", " -- "] {
+        if let Some(pos) = low.find(sep) {
+            let head = sent[..pos].trim_matches(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | ';' | '-' | '\u{2014}')
+            });
+            let tail = clean_isolated_span(&sent[pos + sep.len()..]);
+            if head.len() >= 8 && tail.len() >= 14 {
+                return Some((head.to_string(), tail));
+            }
+        }
+    }
+
+    // 2. Coordinating ` and ` followed immediately by a directive/rule starter
+    const DIRECTIVE_STARTERS: &[&str] = &[
+        "stop ",
+        "don't ",
+        "do not ",
+        "never ",
+        "always ",
+        "remember ",
+        "from now on",
+        "going forward",
+        "make sure ",
+        "please never ",
+        "please always ",
+        "no longer ",
+        "we never ",
+        "we always ",
+        "we don't ",
+        "keep all ",
+    ];
+    let mut search_from = 0usize;
+    while let Some(rel) = low[search_from..].find(" and ") {
+        let pos = search_from + rel;
+        let after_pos = pos + 5;
+        let rest_low = &low[after_pos..];
+        if DIRECTIVE_STARTERS.iter().any(|st| rest_low.starts_with(st)) {
+            let head = sent[..pos].trim_matches(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | ';' | '-' | '\u{2014}')
+            });
+            let tail = clean_isolated_span(&sent[after_pos..]);
+            if head.len() >= 8 && tail.len() >= 12 {
+                return Some((head.to_string(), tail));
+            }
+        }
+        search_from = after_pos;
+    }
+    None
+}
+
+/// Extract up to `COMPOUND_MAX_SPAN_CANDIDATES` (3) contiguous `(candidate_span, complement)`
+/// pairs ordered longest-first so multi-sentence trailing rules stay intact.
+pub fn extract_compound_candidates(prompt: &str) -> Vec<(String, String)> {
+    let trimmed = prompt.trim();
+    if !(COMPOUND_MIN_BYTES..=COMPOUND_MAX_BYTES).contains(&trimmed.len()) {
+        return Vec::new();
+    }
+    let sents = split_sentences_multilingual(trimmed);
+    let mut cands: Vec<(String, String)> = Vec::new();
+
+    // 1. Mid-sentence directive clause split inside sentence 0 + remaining sentences
+    if let Some(s0) = sents.first() {
+        if let Some((head, tail0)) = find_clause_split_in_sentence(s0) {
+            let tail = if sents.len() > 1 {
+                let mut parts = Vec::with_capacity(sents.len());
+                parts.push(tail0);
+                parts.extend(sents[1..].iter().cloned());
+                parts.join(" ")
+            } else {
+                tail0
+            };
+            if head.len() >= 8 && tail.len() >= 14 {
+                cands.push((tail, head));
+            }
+        }
+    }
+
+    // 2. Trailing suffix starting at sentence 1..end (task-first, rule-second)
+    if sents.len() >= 2 {
+        let head = sents[0].trim().to_string();
+        let tail = clean_isolated_span(&sents[1..].join(" "));
+        if head.len() >= 8 && tail.len() >= 14 {
+            cands.push((tail, head));
+        }
+    }
+
+    // 3. Leading sentence 0 alone (rule-first, task-second)
+    if sents.len() >= 2 {
+        let head = sents[0].trim().to_string();
+        let tail = sents[1..].join(" ");
+        if head.len() >= 14 && tail.len() >= 8 {
+            cands.push((head, tail));
+        }
+    }
+
+    // 4. Last sentence alone (fallback when >= 3 sentences)
+    if sents.len() >= 3 {
+        let tail = clean_isolated_span(sents.last().unwrap());
+        let head = sents[..sents.len() - 1].join(" ");
+        if head.len() >= 8 && tail.len() >= 14 {
+            cands.push((tail, head));
+        }
+    }
+
+    let max_len = (trimmed.len() * 94) / 100;
+    let mut out = Vec::with_capacity(COMPOUND_MAX_SPAN_CANDIDATES);
+    for (sp, cp) in cands {
+        if sp.len() < 14 || sp.len() >= max_len {
+            continue;
+        }
+        if out.iter().any(|(existing, _): &(String, String)| existing == &sp) {
+            continue;
+        }
+        out.push((sp, cp));
+        if out.len() >= COMPOUND_MAX_SPAN_CANDIDATES {
+            break;
+        }
+    }
+    out
+}
+
+/// Guarded compound-prompt Write-Intent evaluator (strictly <= 4 extra encodes max,
+/// 0 extra encodes on normal single-sentence or clearly-ignore prompts).
+///
+/// Operates in two modes:
+/// - **Mode A (Dilution Rescue)**: whole prompt is below `0.62` (`p_clear` in `[0.09, 0.62)` and
+///   `p_nudge < 0.40`). Rescues a clean standing-rule span only if `span_p_clear >= 0.78`,
+///   `span_p_nudge < 0.18`, gain `>= 0.12`, and the stripped complement is clearly ignore
+///   (`comp_p_ign >= 0.55 && comp_p_clear < 0.30`).
+/// - **Mode B (Prefix De-Pollution)**: whole prompt ALREADY crossed `p_clear >= 0.62`. Strips a
+///   clearly-ignore one-off task prefix so `blocks.jsonl` stores only the clean standing rule.
+pub fn evaluate_compound_wi<F>(
+    full_prompt: &str,
+    full_probs: (f32, f32, f32),
+    head: &WriteIntentHead,
+    mut encode_fn: F,
+) -> Option<CompoundWiDecision>
+where
+    F: FnMut(&str) -> Option<[f32; WI_DIM]>,
+{
+    if !head.enabled || !head.is_3class {
+        return None;
+    }
+    let trimmed = full_prompt.trim();
+    if !(COMPOUND_MIN_BYTES..=COMPOUND_MAX_BYTES).contains(&trimmed.len()) {
+        return None;
+    }
+
+    let (_, full_p1, full_p2) = full_probs;
+    let already_clear = full_p2 >= 0.62;
+    if !already_clear
+        && (full_p2 < COMPOUND_TRIGGER_MIN_P_CLEAR || full_p1 >= COMPOUND_TRIGGER_MAX_P_NUDGE)
+    {
+        return None;
+    }
+
+    // Whole-prompt context, security, and risk guards MUST pass BEFORE any span is extracted.
+    let (full_sr, _) = sanitize_text(trimmed);
+    if full_sr.blocked || compound_context_veto(trimmed) {
+        return None;
+    }
+
+    let cands = extract_compound_candidates(trimmed);
+    if cands.is_empty() {
+        return None;
+    }
+
+    let mut encodes_used = 0usize;
+    let mut best_cand: Option<(String, String, f32)> = None;
+
+    for (sp, cp) in cands {
+        if encodes_used >= COMPOUND_MAX_SPAN_CANDIDATES {
+            break;
+        }
+        if compound_prefix_veto(&cp) || compound_context_veto(&sp) {
+            continue;
+        }
+        let (sp_sr, sp_clean) = sanitize_text(&sp);
+        if sp_sr.blocked || sp_clean.len() < 14 {
+            continue;
+        }
+        if is_likely_oneoff_coding_task(&sp_clean.to_ascii_lowercase()) {
+            continue;
+        }
+        if sanitize_bundle(&[trimmed, sp_clean.as_str()]).blocked {
+            continue;
+        }
+
+        let Some(sp_vec) = encode_fn(&sp_clean) else {
+            continue;
+        };
+        encodes_used += 1;
+        let (_, sp_p1, sp_p2) = head.probs_3class(&sp_vec);
+
+        if already_clear {
+            // Mode B: strip one-off prefix while keeping a strongly clear rule span
+            if sp_p2 >= COMPOUND_STRIP_MIN_P_CLEAR && sp_p1 < 0.20 {
+                best_cand = Some((sp_clean, cp, sp_p2));
+                break;
+            }
+        } else {
+            // Mode A: strict rescue threshold with genuine dilution gain
+            if sp_p2 >= COMPOUND_RESCUE_MIN_P_CLEAR
+                && sp_p1 < COMPOUND_RESCUE_MAX_P_NUDGE
+                && (sp_p2 - full_p2) >= COMPOUND_RESCUE_MIN_GAIN
+            {
+                best_cand = Some((sp_clean, cp, sp_p2));
+                break;
+            }
+        }
+    }
+
+    let (win_span, win_comp, win_p2) = best_cand?;
+
+    // Verify the stripped complement (1 encode; total <= 4 extra encodes guaranteed!)
+    let comp_vec = encode_fn(&win_comp)?;
+    encodes_used += 1;
+    let (comp_p0, _, comp_p2) = head.probs_3class(&comp_vec);
+
+    let comp_is_ignore = if already_clear {
+        (comp_p0 >= COMPOUND_RESCUE_COMP_MIN_P_IGN && comp_p2 < COMPOUND_RESCUE_COMP_MAX_P_CLEAR)
+            || (comp_p0 >= 0.40 && (win_p2 - comp_p2) >= 0.35)
+    } else {
+        comp_p0 >= COMPOUND_RESCUE_COMP_MIN_P_IGN && comp_p2 < COMPOUND_RESCUE_COMP_MAX_P_CLEAR
+    };
+    if !comp_is_ignore {
+        return None;
+    }
+
+    let span_score = (0.80 + 0.19 * ((win_p2 - 0.62) / 0.38)).min(0.99);
+    Some(CompoundWiDecision {
+        rescued: !already_clear,
+        span_text: win_span,
+        span_score,
+        span_p_clear: win_p2,
+        encodes_used,
+    })
 }

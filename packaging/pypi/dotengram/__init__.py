@@ -1,4 +1,4 @@
-"""DotEngram (`dotengram`) — Zero-Dependency Python SDK (`ABI v8`) for `.engram`."""
+"""DotEngram (`dotengram`) — Zero-Dependency Python SDK for `.engram`."""
 
 from .engram import Engram
 from .engram_sdk import EngramCLI, EngramCartridge, EngramModel

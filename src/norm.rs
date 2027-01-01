@@ -1,7 +1,6 @@
 //! Universal Bio / Legal / Finance / Math Symbol & Unit Normalizer,
 //! UTF-8 Canonical Folder, Explicit Structured-ID Extractor,
-//! Long-Prompt Needle-in-a-Haystack Windowing, and Sloppy Stack-Trace Cleaner
-//! (100% parity with `engram_norm.h` + `engram_clean_sloppy_prompt`).
+//! Long-Prompt Needle-in-a-Haystack Windowing, and Sloppy Stack-Trace Cleaner.
 
 pub const NORM_MAX_TOKS: usize = 64;
 pub const NORM_TOK_CAP: usize = 48;

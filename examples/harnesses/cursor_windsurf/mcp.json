@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "engram": {
-      "command": "engram",
-      "args": ["mcp", ".engram/blocks.jsonl", ".engram/project.engram"]
+    "dotengram": {
+      "command": "dotengram",
+      "args": ["mcp", ".dotengram/blocks.jsonl", ".dotengram/project.engram"]
     }
   }
 }

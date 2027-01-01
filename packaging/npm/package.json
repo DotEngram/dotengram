@@ -3,15 +3,15 @@
   "version": "1.0.0",
   "description": "Drag-and-drop local memory cartridges shared across Claude, ChatGPT, Gemini, OpenCode, and Cursor — zero-dependency Node.js SDK and MCP client",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "author": "DotEngram <dev@dotengram.com>",
   "homepage": "https://dotengram.com",
   "repository": {
     "type": "git",
-    "url": "https://github.com/DotEngram/engram.git"
+    "url": "https://github.com/DotEngram/dotengram.git"
   },
   "bugs": {
-    "url": "https://github.com/DotEngram/engram/issues"
+    "url": "https://github.com/DotEngram/dotengram/issues"
   },
   "keywords": [
     "engram",
@@ -27,9 +27,9 @@
   "engines": {
     "node": ">=18.0.0"
   },
-  "main": "./engram.mjs",
+  "main": "./dotengram.mjs",
   "exports": {
-    ".": "./engram.mjs"
+    ".": "./dotengram.mjs"
   },
   "files": [
     "engram.mjs",

@@ -114,7 +114,7 @@ pub fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Exact IEEE-754 binary16 (FP16) -> binary32 (FP32) converter matching C11 `bert_fp16_to_fp32`.
+/// Exact IEEE-754 binary16 (FP16) -> binary32 (FP32) converter.
 #[inline]
 pub fn fp16_to_fp32(h: u16) -> f32 {
     let sign = ((h & 0x8000) as u32) << 16;

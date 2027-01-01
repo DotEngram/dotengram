@@ -12,9 +12,14 @@ pub fn mutation(action: &str, key: &str) -> Value {
            "timestamp":crate::os::now_epoch()})
 }
 
+pub fn handoff(action: &str, agent: &str, tokens: usize) -> Value {
+    json!({"event":format!("handoff.{action}"),"agent":agent,
+           "tokens":tokens,"timestamp":crate::os::now_epoch()})
+}
+
 // Local logging is explicitly opt-in. A broken sink must never break a turn.
 pub fn log(event: &Value) {
-    let Some(path) = std::env::var_os("ENGRAM_ACTIVITY_LOG").filter(|p| !p.is_empty()) else {
+    let Some(path) = std::env::var_os("DOTENGRAM_ACTIVITY_LOG").filter(|p| !p.is_empty()) else {
         return;
     };
     let mut options = std::fs::OpenOptions::new();
@@ -33,7 +38,7 @@ pub fn log(event: &Value) {
 
 // Some CLI searches merge multiple cartridges without retaining slot keys.
 pub fn log_search(blocks: &[&str], ms: f64) {
-    if blocks.is_empty() || std::env::var_os("ENGRAM_ACTIVITY_LOG").is_none() {
+    if blocks.is_empty() || std::env::var_os("DOTENGRAM_ACTIVITY_LOG").is_none() {
         return;
     }
     let tokens: usize = blocks.iter().map(|text| crate::retrieval::est_tokens(text)).sum();

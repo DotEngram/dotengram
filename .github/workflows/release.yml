@@ -1,4 +1,4 @@
-name: Engram Release (5-Target Rust Binaries & Checksums)
+name: DotEngram Release (5-Target Rust Binaries & Checksums)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,35 +21,35 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            asset: engram-linux-x86_64
+            asset: dotengram-linux-x86_64
             archive_name: linux-x86_64
             archive_ext: tar.gz
             target: x86_64-unknown-linux-gnu
-            bin_name: engram
+            bin_name: dotengram
           - os: ubuntu-24.04-arm
-            asset: engram-linux-arm64
+            asset: dotengram-linux-arm64
             archive_name: linux-arm64
             archive_ext: tar.gz
             target: aarch64-unknown-linux-gnu
-            bin_name: engram
+            bin_name: dotengram
           - os: macos-latest
-            asset: engram-darwin-arm64
+            asset: dotengram-darwin-arm64
             archive_name: macos-arm64
             archive_ext: tar.gz
             target: aarch64-apple-darwin
-            bin_name: engram
+            bin_name: dotengram
           - os: macos-latest
-            asset: engram-darwin-x86_64
+            asset: dotengram-darwin-x86_64
             archive_name: macos-x86_64
             archive_ext: tar.gz
             target: x86_64-apple-darwin
-            bin_name: engram
+            bin_name: dotengram
           - os: windows-latest
-            asset: engram-windows-x86_64
+            asset: dotengram-windows-x86_64
             archive_name: windows-x86_64
             archive_ext: zip
             target: x86_64-pc-windows-msvc
-            bin_name: engram.exe
+            bin_name: dotengram.exe
 
     steps:
       - uses: actions/checkout@v4
@@ -63,52 +63,57 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
           cargo build --release --target "${{ matrix.target }}"
-          cp "target/${{ matrix.target }}/release/engram" ./engram
-          ./engram --version
-          ./engram security-selftest
-          ./engram ed25519-selftest
-          ./engram audit-selftest
+          cp "target/${{ matrix.target }}/release/dotengram" ./dotengram
+          ./dotengram --version
+          ./dotengram security-selftest
+          ./dotengram ed25519-selftest
+          ./dotengram audit-selftest
           mkdir -p dist stage
-          cp engram "dist/${{ matrix.asset }}"
+          cp dotengram "dist/${{ matrix.asset }}"
           (cd dist && sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256")
-          cp engram models_manifest.json README.md LICENSE SECURITY.md stage/
-          tar -czf "dist/engram-${TAG}-${{ matrix.archive_name }}.tar.gz" -C stage .
+          cp dotengram models_manifest.json README.md LICENSE SECURITY.md stage/
+          if [ -f NOTICE ]; then cp NOTICE stage/; fi
+          tar -czf "dist/dotengram-${TAG}-${{ matrix.archive_name }}.tar.gz" -C stage .
 
-      - name: Build & Self-Test (macOS ARM64 / x86_64)
+      - name: Build, Ad-Hoc Sign & Self-Test (macOS ARM64 / x86_64)
         if: matrix.os == 'macos-latest'
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
           cargo build --release --target "${{ matrix.target }}"
-          cp "target/${{ matrix.target }}/release/engram" ./engram
+          cp "target/${{ matrix.target }}/release/dotengram" ./dotengram
+          codesign --force --sign - ./dotengram
+          codesign --verify --verbose=2 ./dotengram
           if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
-            ./engram --version
-            ./engram security-selftest
-            ./engram ed25519-selftest
-            ./engram audit-selftest
+            ./dotengram --version
+            ./dotengram security-selftest
+            ./dotengram ed25519-selftest
+            ./dotengram audit-selftest
           fi
           mkdir -p dist stage
-          cp engram "dist/${{ matrix.asset }}"
+          cp dotengram "dist/${{ matrix.asset }}"
           (cd dist && shasum -a 256 "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256")
-          cp engram models_manifest.json README.md LICENSE SECURITY.md stage/
-          tar -czf "dist/engram-${TAG}-${{ matrix.archive_name }}.tar.gz" -C stage .
+          cp dotengram models_manifest.json README.md LICENSE SECURITY.md stage/
+          if [ -f NOTICE ]; then cp NOTICE stage/; fi
+          tar -czf "dist/dotengram-${TAG}-${{ matrix.archive_name }}.tar.gz" -C stage .
 
       - name: Build & Self-Test (Windows x86_64)
         if: matrix.os == 'windows-latest'
         shell: cmd
         run: |
           cargo build --release --target x86_64-pc-windows-msvc
-          copy target\x86_64-pc-windows-msvc\release\engram.exe engram.exe
-          engram.exe --version
-          engram.exe security-selftest
-          engram.exe ed25519-selftest
-          engram.exe audit-selftest
+          copy target\x86_64-pc-windows-msvc\release\dotengram.exe dotengram.exe
+          dotengram.exe --version
+          dotengram.exe security-selftest
+          dotengram.exe ed25519-selftest
+          dotengram.exe audit-selftest
           mkdir dist
           mkdir stage
-          copy engram.exe dist\engram-windows-x86_64.exe
-          copy engram.exe stage\
+          copy dotengram.exe dist\dotengram-windows-x86_64.exe
+          copy dotengram.exe stage\
           copy models_manifest.json stage\
           copy README.md stage\
           copy LICENSE stage\
+          if exist NOTICE copy NOTICE stage\
           copy SECURITY.md stage\
 
       - name: Package Windows Zip & SHA-256
@@ -116,9 +121,9 @@ jobs:
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "dev" }
-          $h = (Get-FileHash "dist/engram-windows-x86_64.exe" -Algorithm SHA256).Hash.ToLower()
-          "$h  engram-windows-x86_64.exe" | Out-File -Encoding ascii -NoNewline "dist/engram-windows-x86_64.exe.sha256"
-          Compress-Archive -Path "stage/*" -DestinationPath "dist/engram-$tag-windows-x86_64.zip" -Force
+          $h = (Get-FileHash "dist/dotengram-windows-x86_64.exe" -Algorithm SHA256).Hash.ToLower()
+          "$h  dotengram-windows-x86_64.exe" | Set-Content -Encoding ascii "dist/dotengram-windows-x86_64.exe.sha256"
+          Compress-Archive -Path "stage/*" -DestinationPath "dist/dotengram-$tag-windows-x86_64.zip" -Force
 
       - name: Upload Release Artifacts
         uses: actions/upload-artifact@v4
@@ -127,10 +132,14 @@ jobs:
           path: dist/*
 
   publish:
-    name: Generate SHA256SUMS & Publish GitHub Release
+    name: Generate SHA256SUMS, Attest Provenance & Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -140,9 +149,15 @@ jobs:
       - name: Generate & Verify SHA256SUMS.txt
         working-directory: release_assets
         run: |
-          sha256sum engram-linux-x86_64 engram-linux-arm64 engram-darwin-arm64 engram-darwin-x86_64 engram-windows-x86_64.exe engram-*.tar.gz engram-*.zip > SHA256SUMS.txt
+          sha256sum dotengram-linux-x86_64 dotengram-linux-arm64 dotengram-darwin-arm64 dotengram-darwin-x86_64 dotengram-windows-x86_64.exe dotengram-*.tar.gz dotengram-*.zip > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Attest Build Provenance (Sigstore)
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'release_assets/*'
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2

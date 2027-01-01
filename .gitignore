@@ -1,4 +1,6 @@
 /target/
+/dotengram
+/dotengram.exe
 /engram
 /engram.exe
 *.engram

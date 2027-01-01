@@ -7,6 +7,17 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 static START_INSTANT: OnceLock<Instant> = OnceLock::new();
 
+/// Compiler-optimization-resistant memory wipe for shredded secrets and key buffers.
+#[inline(never)]
+pub fn secure_zero(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe {
+            std::ptr::write_volatile(b, 0u8);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 #[inline]
 pub fn now_ms() -> f64 {
     let base = START_INSTANT.get_or_init(Instant::now);

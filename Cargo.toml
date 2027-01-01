@@ -1,12 +1,12 @@
 [package]
-name = "engram"
+name = "dotengram"
 version = "1.0.0"
 edition = "2021"
 description = "DotEngram — Drop-in Rust engine for swappable local AI memory cartridges"
 license = "Apache-2.0"
 
 [[bin]]
-name = "engram"
+name = "dotengram"
 path = "src/main.rs"
 
 [dependencies]

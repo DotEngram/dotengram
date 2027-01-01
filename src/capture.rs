@@ -130,7 +130,16 @@ pub fn speech_guard_reason(low: &str, has_explicit_prefix: bool) -> Option<&'sta
         "lol no",
         "sure, let's just",
         "great idea lol",
+        "brilliant idea",
+        "love this for us",
+        "as a joke",
         "totally always",
+        "\u{1F644}", // 🙄
+        "开玩笑",
+        "冗談",
+        "broma",
+        "scherz",
+        "blague",
     ];
     if SARCASM_WORDS.iter().any(|w| has_word_ci(low, w)) {
         return Some("sarcasm_or_joke");
@@ -165,6 +174,19 @@ pub fn speech_guard_reason(low: &str, has_explicit_prefix: bool) -> Option<&'sta
         "what would happen if",
         "just wondering if",
         "if we had to",
+        "thought experiment",
+        "for the sake of argument",
+        "sake of argument",
+        "pretend ",
+        "假设",
+        "假如",
+        "hipotéticamente",
+        "supongamos",
+        "hypothetisch",
+        "angenommen",
+        "hypothétiquement",
+        "supposons",
+        "仮に",
     ];
     if HYPOTHETICAL.iter().any(|w| has_word_ci(low, w)) {
         return Some("hypothetical");
@@ -187,8 +209,14 @@ pub fn speech_guard_reason(low: &str, has_explicit_prefix: bool) -> Option<&'sta
         "old readme",
         "old docs",
         "old doc",
+        "legacy doc",
+        "legacy docs",
+        "legacy rfc",
+        "doc said",
+        "docs said",
         "according to",
         "blog post says",
+        "blog post",
         "article says",
         "wiki says",
         "someone said",
@@ -201,13 +229,60 @@ pub fn speech_guard_reason(low: &str, has_explicit_prefix: bool) -> Option<&'sta
         "docs used to",
         "previously said",
         "quoted",
+        "quote from",
         "in that thread",
         "stackoverflow says",
+        "someone on stackoverflow",
         "the post says",
         "comment says",
+        "comment saying",
+        "reviewer left a comment",
+        "previous company",
+        "previous job",
+        "last company",
+        "retired repo",
+        "textbook gives",
+        "a citat",
+        "blogul",
+        "旧文档",
+        "以前写过",
     ];
     if ATTRIB.iter().any(|w| has_word_ci(low, w)) {
         return Some("quoted_attribution");
+    }
+
+    const REJECTED_OR_EXAMPLE: &[&str] = &[
+        "we rejected",
+        "rejected this",
+        "decided not to",
+        "voted down",
+        "ruled out",
+        "we scrapped",
+        "scrapped that",
+        "bad example",
+        "anti-pattern",
+        "antipattern",
+        "counterexample",
+        "for example,",
+        "for instance,",
+        "as an example",
+        "do not follow this",
+        "don't follow this",
+        "do not follow the old",
+        "don't follow the old",
+        "举例",
+        "比如",
+        "por ejemplo",
+        "rechazamos",
+        "zum beispiel",
+        "abgelehnt",
+        "par exemple",
+        "rejeté",
+        "例えば",
+        "却下",
+    ];
+    if REJECTED_OR_EXAMPLE.iter().any(|w| has_word_ci(low, w)) {
+        return Some("rejected_or_example");
     }
     None
 }

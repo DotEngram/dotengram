@@ -1,9 +1,11 @@
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
 
 use memmap2::Mmap;
+use sha2::{Digest, Sha256};
 
 use crate::egb1::{format_egb1_query, tokenize_wordpiece};
 use crate::egb2::tokenize_sentencepiece;
@@ -11,6 +13,55 @@ use crate::hash::fp16_to_fp32;
 
 pub const MAGIC_BERT_EGB1: u32 = 0x3142_4745; // "EGB1"
 pub const MAGIC_BERT_EGB2: u32 = 0x3242_4745; // "EGB2"
+
+/// Fast deterministic 32-byte model fingerprint over file length + 64 KiB head (incl. BertHeader)
+/// + 64 KiB tail (< 0.1 ms, zero full-file scan).
+pub fn compute_model_fingerprint(bytes: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"MDL1_FP_V1");
+    h.update((bytes.len() as u64).to_le_bytes());
+    let head = bytes.len().min(65_536);
+    h.update(&bytes[..head]);
+    if bytes.len() > 65_536 {
+        let tail_start = bytes.len().saturating_sub(65_536);
+        h.update(&bytes[tail_start..]);
+    }
+    let out = h.finalize();
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&out);
+    arr
+}
+
+/// Read only header + head/tail 64 KiB of an EGB1/EGB2 model file to compute its (magic, fingerprint)
+/// in < 0.1 ms without mmap'ing or loading model weights.
+pub fn model_file_fingerprint(path: &Path) -> Option<(u32, [u8; 32])> {
+    let mut f = File::open(path).ok()?;
+    let file_len = f.metadata().ok()?.len();
+    if file_len < 80 {
+        return None;
+    }
+    let head_len = (file_len as usize).min(65_536);
+    let mut head = vec![0u8; head_len];
+    f.read_exact(&mut head).ok()?;
+    let magic = u32::from_le_bytes(head[0..4].try_into().ok()?);
+    if magic != MAGIC_BERT_EGB1 && magic != MAGIC_BERT_EGB2 {
+        return None;
+    }
+    let mut h = Sha256::new();
+    h.update(b"MDL1_FP_V1");
+    h.update(file_len.to_le_bytes());
+    h.update(&head);
+    if file_len > 65_536 {
+        let mut tail = vec![0u8; 65_536];
+        f.seek(SeekFrom::Start(file_len - 65_536)).ok()?;
+        f.read_exact(&mut tail).ok()?;
+        h.update(&tail);
+    }
+    let out = h.finalize();
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&out);
+    Some((magic, arr))
+}
 pub const BERT_MAX_SEQ: usize = 512;
 pub const BERT_POOL_MEAN: u32 = 0;
 pub const BERT_POOL_CLS: u32 = 1;
@@ -97,6 +148,7 @@ impl Backing {
 pub struct BertModel {
     backing: Backing,
     pub hdr: BertHeader,
+    pub fingerprint: [u8; 32],
     ht_off: usize,
     ht_len: usize,
     str_off: usize,
@@ -419,9 +471,12 @@ impl BertModel {
             && is_x86_feature_detected!("fma")
             && is_x86_feature_detected!("f16c");
 
+        let fingerprint = compute_model_fingerprint(base);
+
         Ok(Self {
             backing,
             hdr,
+            fingerprint,
             ht_off,
             ht_len,
             str_off,
@@ -534,7 +589,7 @@ impl BertModel {
         }
     }
 
-    /// Single-threaded zero-allocation encode (for batch parallel loops like `engram compile`).
+    /// Single-threaded zero-allocation encode (for batch parallel loops like `dotengram compile`).
     pub fn encode_with_scratch(&self, text: &str, scratch: &mut BertScratch) -> (Vec<f32>, usize) {
         let ids = self.tokenize(text, BERT_MAX_SEQ);
         let t = ids.len();
@@ -884,7 +939,7 @@ impl BertModel {
         inv_sqrt_hd: f32,
         eps: f32,
     ) -> Vec<f32> {
-        // Scoped 2-thread lock-free spin worker mirroring C11 BertPool2 (zero leaks, zero mutexes)
+        // Scoped 2-thread lock-free spin worker (zero leaks, zero mutexes)
         struct SharedJob {
             state: AtomicI32, // 0=idle, 1=work, 2=stop
             kind: i32,        // 0=matmul, 1=attn, 2=gelu

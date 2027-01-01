@@ -7,7 +7,7 @@ use crate::cartridge::{
 };
 use crate::doctor::{clean_orphans, cmd_doctor};
 use crate::hash::sha256_selftest;
-use crate::hook::cmd_hook;
+use crate::hook::cmd_hook_ex;
 use crate::mcp::cmd_mcp_stdio;
 use crate::model_mgr::{cmd_model, find_default_model_path, ENGRAM_VERSION_STR};
 use crate::ops::{
@@ -30,17 +30,20 @@ fn print_usage(prog: &str) {
     eprintln!(
         "engram {} \u{2014} Swappable Memory Cartridges for Any AI Agent (Pure Rust)\n\
 Usage:\n\
+  {p} connect [--custom] [--yes] [--no-hooks] [--with-handoff] [--no-auto-save] [--english|--multilingual|--no-model]\n\
+  {p} disconnect\n\
   {p} mount <cart.engram> [--jsonl <source.jsonl>]\n\
-  {p} setup [repo_dir] [--dry-run] [--json]\n\
+  {p} setup [repo_dir] [--dry-run] [--json] [--trust-existing]\n\
   {p} init [repo_dir]\n\
   {p} map <repo_dir> [out_blocks.jsonl] [--changed-files <f1,f2>] [--compile <cart.engram>]\n\
   {p} scan <repo_dir> [out_blocks.jsonl]\n\
   {p} import <path> [out_blocks.jsonl] [--scope <t1,t2>] [--valid-from <d>] [--valid-until <d>]\n\
   {p} compile <blocks.jsonl> <out.engram> [--model <m.engram.model>] [--proj-dim <0|256>] [--kvec-q8] [--kvec-cache <path>] [--genswap <dir> <prefix>]\n\
   {p} enrich|search <cart.engram> \"<prompt>\" [dir_scope] [branch] [--model <m>] [--adaptive-k] [--hops <adaptive|N>] [--write-intent] [--as-of <d>] [--scope <t1,t2>] [--org <org> --repo <repo>] [--carts <c1,c2>]\n\
-  {p} hook [--cart <cart.engram>] [--jsonl <blocks.jsonl>] [--model <m.engram.model>]\n\
+  {p} hook [--cart <cart.engram>] [--jsonl <blocks.jsonl>] [--model <m.engram.model>] [--agent <name>]\n\
   {p} remember <blocks.jsonl> <key> \"<text>\" [--valid-from <d>] [--valid-until <d>] [--scope <t1,t2>] [--cart <out.engram>]\n\
   {p} forget <cart.engram> <slot_id>  |  {p} forget <blocks.jsonl> [cart.engram] --key <key>\n\
+  {p} undo [repo_dir] [--cart <cart.engram>] [--jsonl <blocks.jsonl>] [--dry-run] [--json]\n\
   {p} fleet-forget --root <dir> --id <pattern> --sign-key <sk> --cert-out <cert.json>\n\
   {p} inspect <cart.engram> [--json] [--as-of <d>] [--pubkey <pub.key>]\n\
   {p} diff <old> <new> [--json] [--as-of <d>]\n\
@@ -48,13 +51,14 @@ Usage:\n\
   {p} merge <left.engram> <right.engram> --out <merged.engram> [--strategy newer|left|right] [--json]\n\
   {p} save [slot] [--dir <repo>] [--goal \"...\"] [--active \"...\"]\n\
   {p} resume [slot] [--dir <repo>] [--json]\n\
-  {p} handoff <blocks.jsonl> <cart.engram> [--goal \"...\"] [--active \"...\"] [--out HANDOFF.md]\n\
+  {p} handoff <enable|disable|status>  |  {p} handoff <blocks.jsonl> <cart.engram> [--goal \"...\"] [--active \"...\"] [--out HANDOFF.md]\n\
+  {p} auto-save <enable|disable|status>\n\
   {p} hygiene <blocks.jsonl> [cart.engram] [--repo <dir>] [--dry-run] [--auto] [--archive-days N] [--restore <key>]\n\
   {p} doctor [repo_dir] [--cart <cart.engram>] [--jsonl <blocks.jsonl>] [--json] [--fix]\n\
   {p} status <blocks.jsonl> [cart.engram] [--as-of <d>] [--pubkey <pub.key>]\n\
   {p} list <blocks.jsonl> [--scope <t1,t2>] [--as-of <d>] [--all] [--limit <N>]\n\
   {p} audit-verify <audit.jsonl>\n\
-  {p} model <list|info|verify|pull> ...\n\
+  {p} model <list|info|verify|pull|use> ...\n\
   {p} keygen <priv.key> <pub.key>  |  sign <cart> <priv> [sig]  |  verify <cart> <pub> [sig]\n\
   {p} mcp [<blocks.jsonl> [cart.engram]] [--model <m.engram.model>]\n\
   {p} embed <model> \"<text>\"  |  embed-batch <model> <tsv>  |  wi-eval <head.bin> <scale> \"<prompt>\"\n\
@@ -66,7 +70,7 @@ Usage:\n\
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    let prog = args.first().map(|s| s.as_str()).unwrap_or("engram");
+    let prog = args.first().map(|s| s.as_str()).unwrap_or("dotengram");
     if args.len() < 2 || args[1] == "--help" || args[1] == "-h" {
         print_usage(prog);
         return if args.len() < 2 { 1 } else { 0 };
@@ -82,16 +86,18 @@ pub fn run_cli(args: &[String]) -> i32 {
             };
             #[cfg(not(target_arch = "x86_64"))]
             let backend = "PORTABLE_SCALAR_RUST";
-            println!("engram {} ({})", ENGRAM_VERSION_STR, backend);
+            println!("dotengram {} ({})", ENGRAM_VERSION_STR, backend);
             0
         }
+        "connect" => crate::connect::cmd_connect(&args[2..]),
+        "disconnect" => crate::connect::cmd_disconnect(),
         "init-personal" => match crate::discovery::init_personal() {
             Ok(()) => 0,
             Err(e) => { eprintln!("personal memory: {e}"); 1 }
         },
         "mount" => {
             if !(args.len()==3 || (args.len()==5 && args[3]=="--jsonl")) {
-                eprintln!("usage: engram mount <cartridge> [--jsonl <source>]"); return 2;
+                eprintln!("usage: dotengram mount <cartridge> [--jsonl <source>]"); return 2;
             }
             match crate::discovery::mount(Path::new("."), Path::new(&args[2]), args.get(4).map(Path::new)) {
                 Ok(()) => { println!("Mounted {} ({})",args[2],if args.len()==3 {"read-only"} else {"writable"}); 0 }
@@ -106,6 +112,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             let mut dir = ".";
             let mut dry_run = false;
             let mut json_mode = false;
+            let mut trust_existing = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -121,6 +128,10 @@ pub fn run_cli(args: &[String]) -> i32 {
                         json_mode = true;
                         i += 1;
                     }
+                    "--trust-existing" => {
+                        trust_existing = true;
+                        i += 1;
+                    }
                     a if !a.starts_with('-') => {
                         dir = a;
                         i += 1;
@@ -128,7 +139,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                     _ => i += 1,
                 }
             }
-            cmd_setup(Path::new(dir), dry_run, json_mode)
+            cmd_setup(Path::new(dir), dry_run, json_mode, trust_existing)
         }
         "scan" => {
             if args.len() < 3 {
@@ -139,7 +150,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             let out = args
                 .get(3)
                 .map(PathBuf::from)
-                .unwrap_or_else(|| repo.join(".engram").join("blocks.jsonl"));
+                .unwrap_or_else(|| repo.join(".dotengram").join("blocks.jsonl"));
             cmd_scan(repo, &out)
         }
         "map" => {
@@ -166,7 +177,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                     i += 1;
                 }
             }
-            let out_p = out_j.unwrap_or_else(|| repo.join(".engram").join("blocks.jsonl"));
+            let out_p = out_j.unwrap_or_else(|| repo.join(".dotengram").join("blocks.jsonl"));
             cmd_map(repo, &out_p, changed, comp_c.as_deref())
         }
         "import" => {
@@ -205,7 +216,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                     i += 1;
                 }
             }
-            let out_p = out_j.unwrap_or_else(|| PathBuf::from("./.engram/blocks.jsonl"));
+            let out_p = out_j.unwrap_or_else(|| PathBuf::from("./.dotengram/blocks.jsonl"));
             cmd_import(in_p, &out_p, vf, vu, scope, chunk_tokens, stride)
         }
         "compile" => {
@@ -511,6 +522,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             let mut cart_p: Option<PathBuf> = None;
             let mut jsonl_p: Option<PathBuf> = None;
             let mut model_p: Option<PathBuf> = None;
+            let mut agent_s: Option<String> = None;
             let mut i = 2;
             while i < args.len() {
                 if args[i] == "--cart" && i + 1 < args.len() {
@@ -522,11 +534,19 @@ pub fn run_cli(args: &[String]) -> i32 {
                 } else if args[i] == "--model" && i + 1 < args.len() {
                     model_p = Some(PathBuf::from(&args[i + 1]));
                     i += 2;
+                } else if args[i] == "--agent" && i + 1 < args.len() {
+                    agent_s = Some(args[i + 1].clone());
+                    i += 2;
                 } else {
                     i += 1;
                 }
             }
-            cmd_hook(cart_p.as_deref(), jsonl_p.as_deref(), model_p.as_deref())
+            cmd_hook_ex(
+                cart_p.as_deref(),
+                jsonl_p.as_deref(),
+                model_p.as_deref(),
+                agent_s.as_deref(),
+            )
         }
         "mcp" => {
             let mut j_p: Option<PathBuf> = None;
@@ -556,14 +576,14 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
             let shorthand = args[2].starts_with("--");
             let mut jpath = if shorthand {
-                ".engram/blocks.jsonl".to_string()
+                ".dotengram/blocks.jsonl".to_string()
             } else {
                 args[2].clone()
             };
             let mut key_s: Option<String> = None;
             let mut text_s: Option<String> = None;
             let mut cart_s: Option<String> = if shorthand {
-                Some(".engram/project.engram".to_string())
+                Some(".dotengram/project.engram".to_string())
             } else {
                 None
             };
@@ -680,8 +700,8 @@ pub fn run_cli(args: &[String]) -> i32 {
                     }
                     Err(e) => {eprintln!("remember: {e}"); return 1;}
                 }
-            } else if shorthand && jpath==".engram/blocks.jsonl" {
-                let _ = std::fs::create_dir_all(".engram");
+            } else if shorthand && jpath==".dotengram/blocks.jsonl" {
+                let _ = std::fs::create_dir_all(".dotengram");
             }
             cmd_remember(
                 Path::new(&jpath),
@@ -765,7 +785,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                         }
                     }
                 } else if j_p.is_none() && k_p.as_ref().is_some_and(|s| !s.is_empty()) {
-                    j_p = Some(".engram/blocks.jsonl".to_string());
+                    j_p = Some(".dotengram/blocks.jsonl".to_string());
                 }
                 let (Some(jp), Some(kp)) = (j_p, k_p.filter(|s| !s.is_empty())) else {
                     println!("{{\"cmd\":\"forget\",\"ok\":false,\"error\":\"missing_jsonl_or_key\"}}");
@@ -786,17 +806,37 @@ pub fn run_cli(args: &[String]) -> i32 {
                 println!("{{\"cmd\":\"forget\",\"ok\":false,\"error\":\"invalid_slot_id\"}}");
                 return 2;
             };
-            match forget_slot_inplace(Path::new(&args[2]), slot) {
+            let cart_p = Path::new(&args[2]);
+            match forget_slot_inplace(cart_p, slot) {
                 Ok(res) => {
+                    // Scrub sibling source `.jsonl` file(s) so 0 secret bytes remain on disk in JSONL too!
+                    let mut jsonl_shredded = 0usize;
+                    if !res.forgot_key.is_empty() {
+                        let same_stem = cart_p.with_extension("jsonl");
+                        let blocks_sib = cart_p.with_file_name("blocks.jsonl");
+                        let mut cands = Vec::new();
+                        if same_stem.is_file() {
+                            cands.push(same_stem);
+                        }
+                        if blocks_sib.is_file() && !cands.contains(&blocks_sib) {
+                            cands.push(blocks_sib);
+                        }
+                        for jp in cands {
+                            jsonl_shredded +=
+                                crate::ops::shred_key_from_jsonl(&jp, &res.forgot_key);
+                        }
+                        crate::undo::purge_key_from_undo(&res.forgot_key, None, Some(cart_p));
+                    }
                     crate::activity::log(&crate::activity::mutation("forgotten", &res.forgot_key));
-                    let det = format!("slot={},gdpr_shred=true", slot);
-                    audit_auto_log(Path::new(&args[2]), "forget", &args[2], &det);
+                    let det = format!("slot={},gdpr_shred=true,jsonl={}", slot, jsonl_shredded);
+                    audit_auto_log(cart_p, "forget", &args[2], &det);
                     println!(
-                        "{{\"cmd\":\"forget\",\"slot_id\":{},\"zeroed_text_bytes\":{},\"zeroed_k_bytes\":{},\"vocab_terms_scrubbed\":{},\"zero_write_ms\":{:.3},\"fsync_total_ms\":{:.3}}}",
+                        "{{\"cmd\":\"forget\",\"slot_id\":{},\"zeroed_text_bytes\":{},\"zeroed_k_bytes\":{},\"vocab_terms_scrubbed\":{},\"jsonl_records_shredded\":{},\"zero_write_ms\":{:.3},\"fsync_total_ms\":{:.3}}}",
                         res.slot_id,
                         res.zeroed_text_bytes,
                         res.zeroed_k_bytes,
                         res.vocab_terms_scrubbed,
+                        jsonl_shredded,
                         res.write_ms,
                         res.fsync_total_ms
                     );
@@ -807,6 +847,60 @@ pub fn run_cli(args: &[String]) -> i32 {
                     1
                 }
             }
+        }
+        "undo" => {
+            let mut dir = ".";
+            let mut cart_p: Option<&str> = None;
+            let mut jsonl_p: Option<&str> = None;
+            let mut dry_run = false;
+            let mut json_mode = false;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--dir" | "--repo" if i + 1 < args.len() => {
+                        dir = &args[i + 1];
+                        i += 2;
+                    }
+                    "--cart" if i + 1 < args.len() => {
+                        cart_p = Some(&args[i + 1]);
+                        i += 2;
+                    }
+                    "--jsonl" if i + 1 < args.len() => {
+                        jsonl_p = Some(&args[i + 1]);
+                        i += 2;
+                    }
+                    "--dry-run" => {
+                        dry_run = true;
+                        i += 1;
+                    }
+                    "--json" => {
+                        json_mode = true;
+                        i += 1;
+                    }
+                    "-h" | "--help" => {
+                        println!(
+                            "Usage: {prog} undo [repo_dir] [--cart <cart.engram>] [--jsonl <blocks.jsonl>] [--dry-run] [--json]\n\
+                             Undo the most recent memory save or superseding update for this repo or personal memory."
+                        );
+                        return 0;
+                    }
+                    a if a.starts_with('-') => {
+                        eprintln!("undo: unknown or incomplete option: {a}");
+                        return 2;
+                    }
+                    a => {
+                        dir = a;
+                        i += 1;
+                    }
+                }
+            }
+            crate::undo::cmd_undo(
+                Path::new(dir),
+                cart_p.map(Path::new),
+                jsonl_p.map(Path::new),
+                dry_run,
+                json_mode,
+            )
         }
         "doctor" => {
             let mut repo_d = ".";
@@ -873,7 +967,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 .map(|s| s.as_str())
                 .unwrap_or(".");
             let rp = Path::new(root);
-            let rem = clean_orphans(&rp.join(".engram")) + clean_orphans(rp);
+            let rem = clean_orphans(&rp.join(".dotengram")) + clean_orphans(rp);
             println!(
                 "{}",
                 serde_json::json!({"cmd":"gc","dir":root,"removed":rem,"ok":true})
@@ -1194,8 +1288,18 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
             cmd_resume(slot, Path::new(repo), as_json)
         }
+        "auto-save" => {
+            let sub = args.get(2).map(|s| s.as_str()).unwrap_or("status");
+            crate::hook::cmd_auto_save_toggle(sub)
+        }
         "handoff" => {
+            if let Some(sub) = args.get(2).map(|s| s.as_str()) {
+                if matches!(sub, "enable" | "disable" | "status") {
+                    return crate::handoff::cmd_handoff_toggle(sub);
+                }
+            }
             if args.len() < 4 {
+                eprintln!("Usage: dotengram handoff <enable|disable|status>  |  dotengram handoff <blocks.jsonl> <cart.engram> [--goal \"...\"] [--active \"...\"] [--out HANDOFF.md]");
                 return 1;
             }
             let jp = Path::new(&args[2]);
@@ -1382,7 +1486,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             let pp = args
                 .get(2)
                 .map(|s| s.as_str())
-                .unwrap_or(".engram/pending.jsonl");
+                .unwrap_or(".dotengram/pending.jsonl");
             cmd_pending(Path::new(pp))
         }
         "approve" => {
@@ -1482,7 +1586,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 }
             }
             let (Some(r), Some(p), Some(s), Some(c)) = (root_d, pat, sk, cout) else {
-                eprintln!("Usage: engram fleet-forget --root <dir> --id <pattern> --sign-key <sk> --cert-out <cert.json>");
+                eprintln!("Usage: dotengram fleet-forget --root <dir> --id <pattern> --sign-key <sk> --cert-out <cert.json>");
                 return 1;
             };
             cmd_fleet_forget(Path::new(r), p, Path::new(s), Path::new(c))

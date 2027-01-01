@@ -1,6 +1,6 @@
 # DotEngram
 
-**One `.engram` file gives Claude, ChatGPT, Gemini, and Cursor a single shared memory — automatically, on every prompt, with no bloated `CLAUDE.md`.**
+**One shared, 5 ms local memory for Claude Code, Codex, OpenCode, Gemini, and Cursor — powered by `engram-1` and portable `.engram` cartridges, with zero setup and no bloated `CLAUDE.md`.**
 
 ## Install
 
@@ -8,73 +8,99 @@
 curl -fsSL https://dotengram.com/install.sh | sh
 ```
 
-The installer downloads the verified engine and English model, initializes personal memory and connects detected tools. Use `--no-hooks` to skip wiring or `--no-model` for lexical search. Disconnect with `curl -fsSL https://dotengram.com/install.sh | sh -s -- --uninstall-hooks`.
+The slim, auditable POSIX installer (`install.sh`, SHA-256 verified) previews what it will install and which AI coding tools were detected before touching any file — press **Enter** for Default (English `engram-1`, shared memory hooks + MCP with `*.dotengram.bak` backups via compiled Rust `dotengram connect`, auto-save on for clear instructions, automatic handoff off), **`c`** for Custom (pick model, individual tools, auto-save, and opt-in handoff), or **`q`** / **Ctrl-D** to cancel with zero files written. In non-interactive/CI shells, it skips AI tool config edits unless you pass `--yes` or `--connect`.
 
-Run `engram doctor` in a project to see the selected cartridge, a retrieval check and detected tool configurations. Each host controls its own permissions.
+- Customize interactively anytime: `dotengram connect --custom` (or `curl -fsSL https://dotengram.com/install.sh | sh -s -- --custom`)
+- Unattended / scripted install: `curl -fsSL https://dotengram.com/install.sh | sh -s -- --yes`
+- Wire tools later without re-downloading: `dotengram connect` (or `curl -fsSL https://dotengram.com/install.sh | sh -s -- --connect-only`)
+- Opt-in toggles & overrides: `--multilingual`, `--no-auto-save` (or `dotengram auto-save disable`), `--with-handoff` (or `dotengram handoff enable`), `--no-hooks`, `--no-model`
+- Disconnect cleanly anytime (leaving your other settings intact): `dotengram disconnect` (or `curl -fsSL https://dotengram.com/install.sh | sh -s -- --uninstall-hooks`)
 
-The first project save creates private memory under `~/.engram/projects/`. Selection follows explicit paths or `ENGRAM_CARTRIDGE`, then a project mount, then private project memory, then `~/.engram/me.engram`. A nested Git checkout has its own memory.
+Run `dotengram doctor` in a project to see the active memory cartridge, personal memory status, retrieval check, auto-save setting (`on` by default), automatic handoff setting (`off (opt-in)` by default), and detected tool configurations. Each host controls its own permissions.
 
-- To use an existing file, inspect it with `engram inspect ./team.engram`, then approve it with `engram mount ./team.engram` from the project. Mounts are read-only unless you provide the matching source with `--jsonl ./blocks.jsonl`. A writable mount recompiles the cartridge from that source.
-- Optionally run `engram setup` to import local instruction files and mount the generated project cartridge.
+- The first project save creates private project memory under `~/.dotengram/projects/`. Selection follows explicit paths or `DOTENGRAM_CARTRIDGE`, then an approved project mount, then private project memory, then `~/.dotengram/me.engram`.
+- To use an existing `.engram` cartridge, inspect it safely first with `dotengram inspect ./team.engram`, then approve it with `dotengram mount ./team.engram` from the project. Mounts are read-only unless you provide the matching source with `--jsonl ./blocks.jsonl`.
+- Optionally run `dotengram setup` to import existing local instruction files and mount the generated project cartridge.
 
-*(Using Codex? Run `/hooks` once inside `codex` to approve DotEngram safely. Prefer Homebrew? `brew install DotEngram/tap/engram` · Build from source: `git clone https://github.com/DotEngram/engram && cd engram && sh install.sh --from-source`)*
+*(Using Codex? Run `/hooks` once inside `codex` to approve DotEngram safely. Prefer Homebrew? `brew install DotEngram/tap/dotengram` · Build from source: `git clone https://github.com/DotEngram/dotengram && cd dotengram && sh install.sh --from-source`)*
+
+---
+
+## How It Works (Effortless by Default)
+
+1. **Exact 5 ms recall on every prompt — zero bloat** — Fires automatically and injects *only* the rules relevant to your current prompt (`~23–25` tokens instead of dumping a massive `CLAUDE.md`), and abstains (`0` tokens) on most off-topic prompts (**13 of 19** unanswerable Meridian queries; **0 of 200** false recalls on real-world chat turns).
+2. **One shared memory across every AI tool** — Claude Code, Codex, OpenCode, Gemini, Cursor, and T3 Code all read and write the exact same local `.engram` cartridges automatically through hooks and MCP.
+3. **Personal + project memory, automatically stacked** — Your personal coding preferences live in `~/.dotengram/me.engram` and follow you across every repository and AI tool, automatically merged with each project's rules on every prompt — zero extra flags or commands.
+4. **Shared across git worktrees automatically** — Run Claude Code and Codex in parallel git worktrees of the same repository and they automatically share the same project rules, while separate nested repositories stay isolated.
+5. **Portable, never stale, zero lock-in** — Approve shared cartridges with `dotengram mount`, supersede outdated rules when replacements are clear, flag contradictions with `[⚠️ conflict]`, and export back to plain Markdown or JSONL anytime (`dotengram export`).
+6. **Optional session handoff (on-demand or opt-in)** — Snapshot and resume compact session context anytime on demand with `dotengram save` / `dotengram resume` (CLI or MCP). If you also want automatic rolling handoffs when switching agents or hitting quota (`~250` tokens max, 24h TTL, separate from permanent rules), opt in explicitly with `install.sh --with-handoff`, `dotengram handoff enable`, or `DOTENGRAM_HANDOFF=1` — fresh threads stay untouched and local session logs are never read unless you enable it.
 
 ---
 
 ## Privacy & Transparency (No Black Boxes)
 
 - **100% local, zero telemetry:** No cloud account, no analytics, no background daemon, no prompt logging, and zero network calls during recall.
-- **Memory activity:** DotEngram reports actions to the host without asking the model to write a footer. Set `ENGRAM_DISPLAY=compact` (default), `expanded` to show recalled/saved memory text, or `none` for silence. Set `ENGRAM_AUTO_SAVE=0` to disable automatic writes. [Host support and local activity log](integrations/README.md#memory-activity).
-- **Safe on untrusted files:** Every recalled block passes local prompt-injection filtering, risky policies never auto-save (`0/15` on adversarial red-team), you can X-ray any teammate's `.engram` file with `engram inspect team.engram` (zero disk writes), and `--scope env:prod` gives deterministic `0.0%` cross-environment isolation.
-
----
-
-## How It Works (Effortless by Default)
-
-1. **Fires automatically on every prompt** — No commands to remember. When your prompt needs a project rule, legal policy, or past decision, DotEngram injects *only* the exact relevant memories (`~24` tokens instead of dumping a massive `CLAUDE.md`). When your prompt is off-topic, it injects **0 tokens**.
-2. **Portable cartridges** — Approve a file once per project with `engram mount`.
-3. **Shared across every AI you use** — Claude, ChatGPT/Codex, OpenCode, Gemini, Cursor, and T3 Code all read and write the exact same local `.engram` file.
-4. **Never goes stale, never locks you in** — Rules automatically supersede old versions, expire on schedule, flag contradictions with `[⚠️ conflict]`, and export back to plain Markdown or JSONL anytime (`engram export`).
+- **Clean fresh threads by default:** Automatic cross-agent handoff is **off by default**, `install.sh` does not wire `Stop` or `SessionStart` hooks unless you pass `--with-handoff`, and other tools' local session logs (`~/.codex/sessions/`, `~/.claude/projects/`) are never read unless you explicitly opt in (`dotengram handoff enable` or `DOTENGRAM_HANDOFF=1`).
+- **Visible activity & simple controls:** DotEngram reports recalls and saves directly to your host UI without asking the model to write a footer. Set `DOTENGRAM_DISPLAY=compact` (default), `expanded` to preview recalled/saved text, or `none` for silence. Turn off automatic saves persistently anytime with `dotengram auto-save disable` (or per-shell via `DOTENGRAM_AUTO_SAVE=0`, or during install via Custom / `--no-auto-save`) so prompts nudge instead of writing silently. [Host support and local activity log](integrations/README.md#memory-activity).
+- **Safe on untrusted files:** Every recalled rule (and every opt-in handoff field) is filtered fail-closed against local prompt-injection checks, risky policies never auto-save (`0/15` on adversarial red-team), `dotengram inspect team.engram` X-rays any cartridge with zero disk writes, and `--scope env:prod` gives deterministic `0.0%` cross-environment isolation.
 
 ---
 
 ## Local AI Models (Included by Default)
 
-`install.sh` automatically pulls **`engram-1`** (`19.7 MB`, CPU-only, Apache-2.0) into `~/.engram/models/` so slang, typos, and messy human prompts recall accurately on your very first turn (`--no-model` skips it for pure offline lexical mode). Switch to 14 languages anytime:
+`install.sh` automatically pulls **`engram-1`** (`19.7 MiB`, CPU-only, Apache-2.0) into `~/.dotengram/models/` so slang, typos, and messy human prompts recall accurately on your very first turn (`--no-model` skips it for pure offline lexical mode). Each model pairs a **Memory Retrieval Encoder** (`*.engram.model`, matches saved rules by meaning on CPU) with a `1 KB` **Memory Write Gate** (`*.wi.bin`, decides *Ignore / Ask First / Auto-Save* and blocks prompt-injection writes). Switch between English and **14 languages (15 locales: EN, ZH-CN, ZH-TW, HI, Hinglish, TA, BN, TE, ES, DE, FR, RO, JA, PT, AR)** anytime:
 
 ```bash
-# Default English (19.7 MB — downloaded automatically by install.sh)
-engram model pull engram-1
+# Default English (19.7 MiB — downloaded automatically by install.sh)
+dotengram model pull engram-1
+dotengram model use engram-1
 
-# 14 Languages: EN, ZH-CN, ZH-TW, HI, Hinglish, TA, BN, TE, ES, DE, FR, RO, JA, PT, AR (67.8 MB)
-engram model pull engram-1-multilingual
+# 14 languages (15 locales: EN, ZH-CN, ZH-TW, HI, Hinglish, TA, BN, TE, ES, DE, FR, RO, JA, PT, AR — 67.8 MiB)
+dotengram model pull engram-1-multilingual
+dotengram model use engram-1-multilingual
 ```
 
 ---
 
 ## Why Cartridges Beat `CLAUDE.md`
 
-Tested on a real-world **25,279-rule** multinational monorepo (`132` unseen queries across 10+ languages, vague intern typos, legal date cliffs, and unanswerable traps):
+Tested on the published synthetic **Meridian 132** monorepo benchmark (**25,279** active rules + 1,261 superseded versions; **132** unseen queries = **113 answerable** incl. 30 multilingual & 4 multi-hop chains + **19 must-abstain**; verified **2027-01-01** on Pure-Rust `dotengram 1.0.0`):
 
-| Approach | Answerable Recall | Must-Abstain (Silence) | Stale / Wrong-Scope Leaks | Tokens Sent Per Turn |
-| :--- | :---: | :---: | :---: | ---: |
-| **Raw `CLAUDE.md` (Full)** | Overflows `1M` context | `0 / 19` | All expired rules exposed | `1,227,092` |
-| **Raw `CLAUDE.md` (Top 500 lines)** | `1.8%` (`2 / 113`) | `0 / 19` | `72` invalid rows in top 500 | `22,967` |
-| **Keyword `grep` on `CLAUDE.md`** | `53.1%` (`60 / 113`) | `3 / 19` | `36` leaked responses | `82` *(up to `192K` uncut)* |
-| **DotEngram + `engram-1`** | **`81.4%` (`92 / 113`)** | **`13 / 19`** | **`0`** | **`24` (`51,500×` smaller)** |
+| Approach | Recall (113 answerable) | Abstain (19) | Combined (132) | Expired Rules Returned | Mean Tokens / Turn |
+| :--- | :---: | :---: | :---: | :---: | ---: |
+| **Raw `CLAUDE.md` (Full)** | Overflows `1M` context | `0 / 19` | — | All expired exposed | `1,227,092` |
+| **First 500 rules** | `1.8%` (`2 / 113`) | `0 / 19` | `2 / 132` | `32 / turn` *(72 total invalid)* | `22,967` |
+| **Ranked keyword `grep`** | `53.1%` (`60 / 113`) | `3 / 19` | `63 / 132` | `15` *(36 resp. w/ any invalid)* | `81.6` |
+| **DotEngram v1.0 (lexical only)** | `74.3%` (`84 / 113`) | `5 / 19` | `89 / 132` | `0` | `38.4` |
+| **DotEngram v1.0 + `engram-1`** | **`81.4%` (`92 / 113`)** | **`13 / 19`** | **`105 / 132`** | **`0`** | **`22.6`** |
+| **DotEngram v1.0 + `engram-1-multilingual`** | **`89.4%` (`101 / 113`)** | **`13 / 19`** | **`114 / 132`** | **`0`** | **`24.5`** |
+| **DotEngram v1.0 (both models)** | **`90.3%` (`102 / 113`)** | **`13 / 19`** | **`115 / 132`** | **`0`** | **`23.4`** |
+
+Reproduce every row locally with one command using [`benchmarks/meridian_132/`](benchmarks/meridian_132/):
+```bash
+python3 benchmarks/meridian_132/run.py
+```
+*(Exact Qwen3.5-4B token counts above; `engram-1` passes `19 / 30` on the Wave 3 multilingual subset and `92 / 132` exact-set, `engram-1-multilingual` passes `29 / 30` multilingual and `100 / 132` exact-set, and combining both reaches `101 / 132` exact-set; all 4 multi-hop chain queries pass `4 / 4`. See [dotengram.com/method](https://dotengram.com/method) and [`benchmarks/meridian_132/README.md`](benchmarks/meridian_132/README.md).)*
 
 ---
 
 ## Everyday Commands
 
 ```bash
-engram setup                              # Optional import of project instructions
-engram remember --key auth --text "..."   # Save a rule (updates & checks conflicts)
-engram forget --key auth                  # Permanently remove a rule
-engram save                               # Compact current session context for a fresh chat
-engram inspect team.engram                # Check any cartridge safely before trusting it
-engram diff old.engram new.engram         # See exact rule & metadata changes in a PR
-engram export project.engram --format md  # Export back to plain Markdown anytime
+dotengram doctor                             # Verify active memory, personal layer & wired tools
+dotengram connect --custom                   # Interactively configure model, tools, auto-save & handoff
+dotengram disconnect                         # Cleanly remove DotEngram hooks, MCP entries & plugins
+dotengram setup                              # Optional import of existing project instructions
+dotengram remember --key auth --text "..."   # Save a rule (updates & checks conflicts)
+dotengram undo                               # Undo the last saved or superseded memory (--dry-run previews)
+dotengram forget --key auth                  # Permanently shred a rule from .engram + .jsonl + undo journal (0 bytes left)
+dotengram save                               # Manually snapshot session context for a fresh chat
+dotengram resume                             # Manually load a saved session handoff slot
+dotengram handoff enable                     # Opt in to automatic cross-agent rolling handoff (off by default)
+dotengram auto-save disable                  # Disable automatic prompt saves persistently (nudge-only mode)
+dotengram inspect team.engram                # Check any cartridge safely before trusting it
+dotengram diff old.engram new.engram         # See exact rule & metadata changes in a PR
+dotengram export project.engram --format md  # Export back to plain Markdown anytime
 ```
 
 ---
@@ -82,6 +108,6 @@ engram export project.engram --format md  # Export back to plain Markdown anytim
 ## Deep Dive
 
 - [Architecture, Security, CLI Reference & Full Benchmarks](docs/TECHNICAL.md)
-- [Integrations (Claude Code, OpenCode, Codex, Gemini, Cursor, T3 Code, Python, Node)](integrations/README.md)
-- [Security Policy](SECURITY.md) · [License (MIT)](LICENSE)
+- [Integrations (Claude Code, Codex, OpenCode, Gemini, Cursor, T3 Code, Python, Node)](integrations/README.md)
+- [Security Policy](SECURITY.md) · [License (Apache-2.0)](LICENSE)
 - Website: [dotengram.com](https://dotengram.com) · Models: [huggingface.co/DotEngram](https://huggingface.co/DotEngram)

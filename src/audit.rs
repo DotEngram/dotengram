@@ -190,7 +190,7 @@ pub fn audit_append(
         .map(|s| s.to_string())
         .or_else(|| std::env::var("USER").ok().filter(|s| !s.is_empty()))
         .or_else(|| std::env::var("USERNAME").ok().filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| "engram-rust".to_string());
+        .unwrap_or_else(|| "dotengram".to_string());
 
     let s_ev = sanitize_field(event, 63);
     let s_act = sanitize_field(&raw_actor, 95);
@@ -229,7 +229,7 @@ pub fn audit_auto_log(near_path: &Path, event: &str, target: &str, detail: &str)
     let dir = near_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new(".engram"));
+        .unwrap_or_else(|| Path::new(".dotengram"));
     let ap = dir.join("audit.jsonl");
     let _ = audit_append(&ap, event, None, target, detail);
 }

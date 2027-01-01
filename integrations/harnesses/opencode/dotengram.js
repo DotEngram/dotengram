@@ -7,10 +7,10 @@
  * - Renders an inline transcript indicator (`◈ DotEngram · recalled ...`)
  *   without sending display text to the model
  * - 3-band write-intent:
- *     * >= 0.80 clear directive: auto-saves directly via `engram hook`
- *       (speech-hardened & injection-filtered; opt-out via ENGRAM_AUTO_SAVE=0)
+ *     * >= 0.80 clear directive: auto-saves directly via `dotengram hook`
+ *       (speech-hardened & injection-filtered; opt-out via `dotengram auto-save disable` or DOTENGRAM_AUTO_SAVE=0)
  *     * 0.45-0.79 borderline: injects a brief Memory Nudge so the agent can clean up & save
- * - Status indicator via `ENGRAM_DISPLAY=none|compact|expanded` (default: `compact`)
+ * - Status indicator via `DOTENGRAM_DISPLAY=none|compact|expanded` (default: `compact`)
  * - 100% local: zero network calls, zero telemetry, zero prompt logging
  * - Fails open cleanly so it can never block a turn
  */
@@ -19,8 +19,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const installed = join(homedir(), ".local", "bin", "engram");
-const ENGRAM_BIN = process.env.ENGRAM_BIN || (existsSync(installed) ? installed : "engram");
+const installed = join(homedir(), ".local", "bin", "dotengram");
+const DOTENGRAM_BIN = process.env.DOTENGRAM_BIN || (existsSync(installed) ? installed : "dotengram");
 
 function extractPromptText(p) {
   if (typeof p === "string") return p.trim();
@@ -44,10 +44,16 @@ function extractLastUserText(messages) {
   return "";
 }
 
-// Rust owns retrieval, capture, and activity reporting for every host.
-function runHook(prompt, cwd) {
-  const proc = spawnSync(ENGRAM_BIN, ["hook"], {
-    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", prompt, cwd }),
+// Rust owns retrieval, capture, opt-in handoff, and activity reporting for every host.
+function runHook(prompt, cwd, sessionID) {
+  const proc = spawnSync(DOTENGRAM_BIN, ["hook", "--agent", "opencode"], {
+    input: JSON.stringify({
+      hook_event_name: "UserPromptSubmit",
+      agent: "opencode",
+      session_id: sessionID || "",
+      prompt,
+      cwd,
+    }),
     encoding: "utf8",
     timeout: 3000,
   });
@@ -124,7 +130,7 @@ export default {
         pendingBySession.delete(step.sessionID);
         rememberHandled(JSON.stringify([step.sessionID, req.messageID, req.prompt]));
 
-        const { text, rawNotice, description } = parseResult(runHook(req.prompt, req.cwd));
+        const { text, rawNotice, description } = parseResult(runHook(req.prompt, req.cwd, step.sessionID));
         if (text) {
           step.messages.push(description ? { text, description } : { text });
         } else if (rawNotice) {
@@ -149,7 +155,7 @@ export default {
         let parsed = key && fallbackCache.get(key);
         const fresh = !parsed;
         if (fresh) {
-          parsed = parseResult(runHook(prompt, cwd));
+          parsed = parseResult(runHook(prompt, cwd, turn.sessionID));
           if (fallbackCache.size >= 64) fallbackCache.delete(fallbackCache.keys().next().value);
           if (key) fallbackCache.set(key, parsed);
         }
