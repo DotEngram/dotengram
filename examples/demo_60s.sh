@@ -7,7 +7,7 @@ SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/engram_demo_XXXXXX")"
 trap 'rm -rf "$SANDBOX"' EXIT
 
 echo "================================================================"
-echo "  .engram — 60-Second Live Terminal Demo (Zero Python, Pure C11)"
+echo "  .engram — 60-Second Live Terminal Demo (Zero Python, Pure Rust)"
 echo "================================================================"
 echo ""
 
@@ -71,7 +71,7 @@ echo "[5/7] Cartridge Health & Drift Verifier (engram doctor)..."
 "$ENGRAM_BIN" doctor "$SANDBOX"
 
 echo ""
-echo "[6/7] Temporal Expiry (--as-of), Conditional Scope (--scope) & Pure-C11 Multi-Format Import..."
+echo "[6/7] Temporal Expiry (--as-of), Conditional Scope (--scope) & Pure-Rust Multi-Format Import..."
 mkdir -p "$SANDBOX/docs"
 cat > "$SANDBOX/docs/protocol.md" <<'EOF'
 ---

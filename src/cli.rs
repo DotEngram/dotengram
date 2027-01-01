@@ -165,6 +165,8 @@ pub fn run_cli(args: &[String]) -> i32 {
             let mut scope: Option<&str> = None;
             let mut vf: Option<&str> = None;
             let mut vu: Option<&str> = None;
+            let mut chunk_tokens: usize = 0;
+            let mut stride: usize = 0;
             let mut i = 3;
             while i < args.len() {
                 if args[i] == "--scope" && i + 1 < args.len() {
@@ -176,9 +178,11 @@ pub fn run_cli(args: &[String]) -> i32 {
                 } else if args[i] == "--valid-until" && i + 1 < args.len() {
                     vu = Some(&args[i + 1]);
                     i += 2;
-                } else if (args[i] == "--chunk-tokens" || args[i] == "--stride")
-                    && i + 1 < args.len()
-                {
+                } else if args[i] == "--chunk-tokens" && i + 1 < args.len() {
+                    chunk_tokens = args[i + 1].parse().unwrap_or(0);
+                    i += 2;
+                } else if args[i] == "--stride" && i + 1 < args.len() {
+                    stride = args[i + 1].parse().unwrap_or(0);
                     i += 2;
                 } else if out_j.is_none() && !args[i].starts_with('-') {
                     out_j = Some(PathBuf::from(&args[i]));
@@ -188,7 +192,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 }
             }
             let out_p = out_j.unwrap_or_else(|| PathBuf::from("./.engram/blocks.jsonl"));
-            cmd_import(in_p, &out_p, vf, vu, scope)
+            cmd_import(in_p, &out_p, vf, vu, scope, chunk_tokens, stride)
         }
         "compile" => {
             if args.len() < 4 {

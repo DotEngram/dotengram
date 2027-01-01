@@ -1,7 +1,8 @@
-/target
+/target/
 /engram
-/libengram.so
-/libengram.dylib
-/engram.dll
+/engram.exe
+*.engram
+*.kvc
 *.tmp
-.engram/
+__pycache__/
+.DS_Store

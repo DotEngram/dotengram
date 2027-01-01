@@ -1,19 +1,19 @@
 #!/usr/bin/env sh
 # benchmarks/reproduce.sh — 15-Second Zero-Python Public Reproducibility Suite for `.engram`
 #
-# Runs with ZERO Python, ZERO Node, and ZERO external packages (POSIX sh + C11 compiler only).
-# Proves 5 live claims directly on your own machine:
-#   1. Zero-Python C11 build (`-std=c11 -O3 -Wall -Wextra -Werror`) + binary size (KiB)
-#   2. Cold CLI `enrich` latency (ms) & `engram_norm.h` Bio / Finance / Legal / Math traps (6/6)
+# Runs with ZERO Python, ZERO Node, and ZERO external packages (POSIX sh + Rust toolchain).
+# Proves 6 live claims directly on your own machine:
+#   1. Zero-Python Rust release build (`cargo build --release`) + binary size (KiB)
+#   2. Cold CLI `enrich` latency (ms) & Bio / Finance / Legal / Math traps (6/6)
 #   3. Deterministic `--as-of` UTC expiry (0% expired) & `--scope` isolation (0% cross-scope)
-#   4. Pure-C11 universal `engram import` (`.md` + `.tex` + `.csv` + `.html`) + auto-superseding
-#   5. Security firewall (`security-selftest` + C11 test harness) & `< 1 ms` 0-byte GDPR `forget`
+#   4. Pure-Rust universal `engram import` (`.md` + `.tex` + `.csv` + `.html`) + auto-superseding
+#   5. Security firewall (`security-selftest` + `cargo test --release`) & `< 1 ms` 0-byte GDPR `forget`
 
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_DIR="$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)"
-CC_BIN="${CC:-cc}"
+CARGO_BIN="${CARGO:-cargo}"
 
 now_ms() {
   # Portable millisecond timer using GNU/BSD date if %3N supported, else seconds*1000
@@ -28,29 +28,24 @@ T_START="$(now_ms)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/engram_reproduce.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
-ENGRAM_BIN="${TMP_DIR}/engram"
-TEST_BIN="${TMP_DIR}/test_engram"
+ENGRAM_BIN="${REPO_DIR}/target/release/engram"
 
 echo "========================================================================"
-echo "  .engram Public Zero-Python Reproducibility Scorecard (v1.8.0-c11)"
-echo "  Host: $(uname -s) $(uname -m) | Compiler: ${CC_BIN} | Python: NONE"
+echo "  .engram Public Zero-Python Reproducibility Scorecard (Pure Rust)"
+echo "  Host: $(uname -s) $(uname -m) | Toolchain: ${CARGO_BIN} | Python: NONE"
 echo "========================================================================"
 
 # ------------------------------------------------------------------------
-# 1. Zero-Python C11 Build & Binary Size
+# 1. Zero-Python Rust Release Build & Binary Size
 # ------------------------------------------------------------------------
 T_B0="$(now_ms)"
-BUILD_MODE="SIMD+OMP"
-if ! "${CC_BIN}" -std=c11 -O1 -march=native -fopenmp -Wall -Wextra -Werror "${REPO_DIR}/src/engram.c" -lm -o "${ENGRAM_BIN}" 2>/dev/null; then
-  BUILD_MODE="PORTABLE_SCALAR"
-  "${CC_BIN}" -std=c11 -O1 -DNO_AVX2 -Wpedantic -Wall -Wextra -Werror "${REPO_DIR}/src/engram.c" -lm -o "${ENGRAM_BIN}"
-fi
+(cd "${REPO_DIR}" && "${CARGO_BIN}" build --release --quiet)
 T_B1="$(now_ms)"
 BUILD_MS=$((T_B1 - T_B0))
 BIN_BYTES="$(wc -c < "${ENGRAM_BIN}" | tr -d ' ')"
 BIN_KIB="$(awk "BEGIN { printf \"%.1f\", ${BIN_BYTES} / 1024.0 }")"
 VER_STR="$("${ENGRAM_BIN}" --version)"
-echo "[1/6] Zero-Python C11 Build (${BUILD_MODE}) : PASS | ${BIN_KIB} KiB (${BIN_BYTES} B) in ${BUILD_MS} ms | ${VER_STR}"
+echo "[1/6] Zero-Python Rust Build (release+LTO)   : PASS | ${BIN_KIB} KiB (${BIN_BYTES} B) in ${BUILD_MS} ms | ${VER_STR}"
 
 # ------------------------------------------------------------------------
 # 2. Cold CLI `enrich` Latency & Bio / Legal / Math Unit-Trap Precision
@@ -133,7 +128,7 @@ fi
 echo "[3/6] Temporal (--as-of) & Scope Isolation   : PASS | 0/2 (0.0%) expired/future leaks | 0/1 (0.0%) cross-scope leak"
 
 # ------------------------------------------------------------------------
-# 4. Pure-C11 Universal `engram import` (`.md`/`.tex`/`.csv`/`.html`) + Auto-Superseding
+# 4. Pure-Rust Universal `engram import` (`.md`/`.tex`/`.csv`/`.html`) + Auto-Superseding
 # ------------------------------------------------------------------------
 IMP_DIR="${TMP_DIR}/docs"
 mkdir -p "${IMP_DIR}"
@@ -184,8 +179,7 @@ SEC_JSON="$("${ENGRAM_BIN}" security-selftest)"
 if ! printf '%s\n' "${SEC_JSON}" | grep -Fq -- '"all_pass":true'; then
   echo "  SECURITY SELFTEST FAIL: ${SEC_JSON}" >&2; exit 1
 fi
-"${CC_BIN}" -std=c11 -O1 -Wall -Wextra -Werror "${REPO_DIR}/tests/test_engram.c" -o "${TEST_BIN}"
-TEST_OUT="$("${TEST_BIN}")"
+(cd "${REPO_DIR}" && "${CARGO_BIN}" test --release --quiet) >/dev/null
 
 JL5="${TMP_DIR}/gdpr.jsonl"
 CART5="${TMP_DIR}/gdpr.engram"
@@ -201,7 +195,7 @@ FGT_JSON="$("${ENGRAM_BIN}" forget "${CART5}" 0)"
 if grep -qa -- "${SECRET_STR}" "${CART5}"; then
   echo "  GDPR SHRED FAIL: secret bytes survived forget!" >&2; exit 1
 fi
-echo "[5/6] Security Firewall + 0-Byte GDPR Shred  : PASS | selftest 8/8 + C11 suite clean | 0 secret bytes left on disk"
+echo "[5/6] Security Firewall + 0-Byte GDPR Shred  : PASS | selftest 8/8 + Rust suite clean | 0 secret bytes left on disk"
 
 # ------------------------------------------------------------------------
 # 6. RFC 8032 Ed25519 + 2-Tier Org/Repo RBAC + 10,000-Block O(N) Compile
@@ -226,7 +220,7 @@ if ! printf '%s\n' "${RBAC_OUT}" | grep -Fq -- '"org_sig_verified":true' || ! pr
   echo "  RBAC FAIL: ${RBAC_OUT}" >&2; exit 1
 fi
 
-# Generate 10,000-block JSONL using pure POSIX awk (0 Python!) and time O(N) C11 compile
+# Generate 10,000-block JSONL using pure POSIX awk (0 Python!) and time O(N) Rust compile
 JL10K="${TMP_DIR}/scale10k.jsonl"
 CART10K="${TMP_DIR}/scale10k.engram"
 awk 'BEGIN { for (i = 0; i < 10000; i++) printf "{\"key\":\"k_%d\",\"version\":1,\"alive\":1,\"text\":\"Service rule_%d timeout=%d ms on cluster_%d\"}\n", i, i, (i%500)+50, (i%32) }' > "${JL10K}"

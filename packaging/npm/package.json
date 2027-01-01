@@ -22,7 +22,7 @@
     "claude-code",
     "cursor",
     "rag",
-    "c11"
+    "rust"
   ],
   "engines": {
     "node": ">=18.0.0"

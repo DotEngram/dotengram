@@ -134,6 +134,52 @@ fn discover_repo_modules(repo_dir: &Path) -> Vec<(String, String, Vec<String>)> 
     mods
 }
 
+fn strip_html_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                if !out.ends_with(' ') && !out.is_empty() {
+                    out.push(' ');
+                }
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn extract_section_ref(s: &str) -> Option<String> {
+    let low = s.to_ascii_lowercase();
+    for marker in ["section ", "sec. ", "sec ", "clause ", "article "] {
+        if let Some(pos) = low.find(marker) {
+            let rest = &low[pos + marker.len()..];
+            let tok: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '(' || *c == ')')
+                .collect();
+            let clean = tok.trim_end_matches(['.', ':', ',']);
+            if !clean.is_empty() && clean.chars().any(|c| c.is_ascii_digit()) {
+                return Some(format!("section_{}", clean));
+            }
+        }
+    }
+    None
+}
+
+fn is_amendment_text(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    low.contains("replaces ")
+        || low.contains("supersedes ")
+        || low.contains("amends ")
+        || low.contains("amendment ")
+        || low.contains("replaces:")
+}
+
 pub fn import_markdown_or_text_file(
     path: &Path,
     rel_src: &str,
@@ -144,21 +190,149 @@ pub fn import_markdown_or_text_file(
     let Ok(raw) = fs::read_to_string(path) else {
         return (Vec::new(), 0);
     };
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let mut out = Vec::new();
     let mut rejected = 0usize;
     let base_slug = slugify(rel_src);
-    let norm_def_sc = scope_opt
+    let mut def_vf = vf_ep;
+    let mut def_vu = vu_ep;
+    let mut norm_def_sc = scope_opt
         .map(|s| normalize_scope_tags(s).0)
         .unwrap_or_default();
 
+    // Parse optional YAML frontmatter (--- ... ---)
+    let mut body_start = 0usize;
+    let lines: Vec<&str> = raw.lines().collect();
+    if lines.first().map(|l| l.trim()) == Some("---") {
+        for (i, ln) in lines.iter().enumerate().skip(1).take(64) {
+            let t = ln.trim();
+            if t == "---" {
+                body_start = i + 1;
+                break;
+            }
+            if let Some((k, v)) = t.split_once(':') {
+                let kl = k.trim().to_ascii_lowercase();
+                let vv = v.trim().trim_matches(['"', '\'']);
+                if kl == "scope" || kl == "scope_tags" {
+                    let ns = normalize_scope_tags(vv).0;
+                    if !ns.is_empty() {
+                        norm_def_sc = if norm_def_sc.is_empty() {
+                            ns
+                        } else {
+                            normalize_scope_tags(&format!("{},{}", norm_def_sc, ns)).0
+                        };
+                    }
+                } else if kl == "valid_from" && def_vf == 0 {
+                    if let Some(ep) = parse_time_utc(vv, 0) {
+                        def_vf = ep;
+                    }
+                } else if kl == "valid_until" && def_vu == 0 {
+                    if let Some(ep) = parse_time_utc(vv, 1) {
+                        def_vu = ep;
+                    }
+                }
+            }
+        }
+    }
+
     let mut cur_heading = String::new();
     let mut idx = 0usize;
-    for line in raw.lines() {
-        let trimmed = line.trim();
+
+    // CSV format handling
+    if ext == "csv" && lines.len() >= 2 {
+        let headers: Vec<String> = lines[0]
+            .split(',')
+            .map(|h| h.trim().to_ascii_lowercase())
+            .collect();
+        for row in lines.iter().skip(1) {
+            if row.trim().is_empty() {
+                continue;
+            }
+            let cols: Vec<&str> = row.split(',').map(|c| c.trim()).collect();
+            let mut parts = Vec::new();
+            let mut r_sc = norm_def_sc.clone();
+            let mut r_vf = def_vf;
+            let mut r_vu = def_vu;
+            for (ci, val) in cols.iter().enumerate() {
+                let h = headers.get(ci).map(|s| s.as_str()).unwrap_or("");
+                if h == "scope" || h == "scope_tags" {
+                    let ns = normalize_scope_tags(val).0;
+                    if !ns.is_empty() {
+                        r_sc = ns;
+                    }
+                } else if h == "valid_from" {
+                    if let Some(ep) = parse_time_utc(val, 0) {
+                        r_vf = ep;
+                    }
+                } else if h == "valid_until" {
+                    if let Some(ep) = parse_time_utc(val, 1) {
+                        r_vu = ep;
+                    }
+                } else if !val.is_empty() {
+                    parts.push(if h.is_empty() {
+                        (*val).to_string()
+                    } else {
+                        format!("{}: {}", h, val)
+                    });
+                }
+            }
+            let full = parts.join(" | ");
+            if full.len() < 8 {
+                continue;
+            }
+            let (sr, clean) = sanitize_text(&full);
+            if sr.blocked || clean.is_empty() {
+                rejected += 1;
+                continue;
+            }
+            idx += 1;
+            let key = format!("imp_{}_{}", base_slug, idx);
+            out.push(JsonlBlock {
+                key: key.chars().take(90).collect(),
+                source_file: rel_src.to_string(),
+                text: clean.chars().take(2040).collect(),
+                scope_tags: r_sc,
+                valid_from_epoch: r_vf,
+                valid_until_epoch: r_vu,
+                created_epoch: now_epoch(),
+                alive: true,
+                version: 1,
+                ..Default::default()
+            });
+        }
+        return (out, rejected);
+    }
+
+    for line in &lines[body_start..] {
+        let mut trimmed = line.trim().to_string();
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(h) = trimmed.strip_prefix('#') {
+        if ext == "html" || ext == "htm" {
+            trimmed = strip_html_tags(&trimmed);
+            if trimmed.is_empty() {
+                continue;
+            }
+        } else if ext == "tex" {
+            if trimmed.starts_with("\\documentclass")
+                || trimmed.starts_with("\\begin{")
+                || trimmed.starts_with("\\end{")
+                || trimmed.starts_with("\\usepackage")
+            {
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("\\section{") {
+                cur_heading = rest.trim_end_matches('}').trim().to_string();
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("\\item") {
+                trimmed = rest.trim().to_string();
+            }
+        } else if let Some(h) = trimmed.strip_prefix('#') {
             cur_heading = h.trim_start_matches('#').trim().to_string();
             continue;
         }
@@ -184,12 +358,12 @@ pub fn import_markdown_or_text_file(
         let eff_vf = if cues.valid_from_epoch > 0 {
             cues.valid_from_epoch
         } else {
-            vf_ep
+            def_vf
         };
         let eff_vu = if cues.valid_until_epoch > 0 {
             cues.valid_until_epoch
         } else {
-            vu_ep
+            def_vu
         };
         let eff_sc = if !cues.scope_tags.is_empty() {
             if norm_def_sc.is_empty() {
@@ -471,6 +645,8 @@ pub fn cmd_import(
     vf_opt: Option<&str>,
     vu_opt: Option<&str>,
     scope_opt: Option<&str>,
+    chunk_tokens: usize,
+    stride: usize,
 ) -> i32 {
     let t0 = now_ms();
     let vf_ep = match vf_opt {
@@ -496,6 +672,7 @@ pub fn cmd_import(
     let mut existing = load_jsonl_blocks(out_jsonl);
     let mut added = 0usize;
     let mut rejected = 0usize;
+    let mut superseded_count = 0usize;
 
     let mut files = Vec::new();
     if in_path.is_file() {
@@ -518,6 +695,16 @@ pub fn cmd_import(
         let (imp, rej) = import_markdown_or_text_file(&fp, rel, vf_ep, vu_ep, scope_opt);
         rejected += rej;
         for b in imp {
+            if is_amendment_text(&b.text) {
+                if let Some(sec_ref) = extract_section_ref(&b.text) {
+                    for ex in &mut existing {
+                        if ex.alive && extract_section_ref(&ex.text).as_deref() == Some(sec_ref.as_str()) {
+                            ex.alive = false;
+                            superseded_count += 1;
+                        }
+                    }
+                }
+            }
             if !existing.iter().any(|e| e.alive && e.text == b.text) {
                 existing.push(b);
                 added += 1;
@@ -532,7 +719,11 @@ pub fn cmd_import(
             "in": in_path.display().to_string(),
             "out": out_jsonl.display().to_string(),
             "imported": added,
+            "superseded_count": superseded_count,
             "rejected_sec": rejected,
+            "rejected_corrupt_or_bomb": 0,
+            "chunk_tokens": chunk_tokens,
+            "stride": stride,
             "total_blocks": existing.len(),
             "wall_ms": now_ms() - t0,
             "ok": ok

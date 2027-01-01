@@ -5,19 +5,18 @@
 # Run against a mounted repo:
 #   docker run --rm -v "$PWD:/workspace" dotengram/engram:2.5.0 setup --dir /workspace
 
-FROM alpine:3.21 AS builder
+FROM rust:1.85-alpine AS builder
 
-RUN apk add --no-cache gcc musl-dev
+RUN apk add --no-cache musl-dev
 
 WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
 COPY src/ ./src/
-COPY include/ ./include/
+COPY tests/ ./tests/
 
-RUN mkdir -p /out && \
-    gcc -std=c11 -O3 -static -DNO_AVX2 \
-        -Wpedantic -pedantic-errors -Wall -Wextra -Werror -Wvla \
-        src/engram.c -lm -pthread -o /out/engram && \
-    strip /out/engram && \
+RUN cargo build --release && \
+    mkdir -p /out && \
+    cp target/release/engram /out/engram && \
     /out/engram --version && \
     /out/engram security-selftest && \
     /out/engram ed25519-selftest && \
@@ -26,7 +25,7 @@ RUN mkdir -p /out && \
 FROM gcr.io/distroless/static-debian12:nonroot
 
 LABEL org.opencontainers.image.title="DotEngram (engram)" \
-      org.opencontainers.image.description="Swappable single-file C11 memory cartridges for AI agents (zero Python, zero daemon)" \
+      org.opencontainers.image.description="Swappable single-file Rust memory cartridges for AI agents (zero Python, zero daemon)" \
       org.opencontainers.image.version="2.5.0" \
       org.opencontainers.image.url="https://dotengram.com" \
       org.opencontainers.image.source="https://github.com/DotEngram/engram" \

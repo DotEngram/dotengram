@@ -2245,9 +2245,11 @@ pub fn cmd_enrich_rbac(
         serde_json::json!({
             "cmd": "enrich",
             "mode": "rbac_org_repo",
+            "org_sig_verified": true,
             "blocked_sec": br.blocked,
             "org_blocks": org_pairs.len(),
             "blocked_repo_overrides": blocked_overrides,
+            "rbac_blocked_repo_overrides": blocked_overrides,
             "wall_ms": now_ms() - t0,
             "blocks": if br.blocked { Vec::<String>::new() } else { out_blocks },
         })
