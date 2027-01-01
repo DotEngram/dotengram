@@ -786,7 +786,7 @@ if [ "${MODEL_CHOICE}" != "none" ]; then
     MODEL_SHA="bff7d6679c57d02257e760c82dff3e8113b966f0b11c746d763e552ae67d8eeb"
     MODEL_SIZE="68 MB"
   else
-    MODEL_SHA="f3d0be1042fa5cd8bd17fb8d99db9b57bb69693e4c0c9b8487b3e2c785e52d5d"
+    MODEL_SHA="b112a10914f6e87ba59ca6a78c5a23619fd7aeb8fe27d324a6cb2b1502452cc0"
     MODEL_SIZE="20 MB"
   fi
   mkdir -p "${MODEL_DIR}"

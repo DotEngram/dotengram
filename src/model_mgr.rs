@@ -27,10 +27,10 @@ pub const MODEL_CATALOG: &[ModelSpec] = &[
         name: "engram-1",
         filename: "engram-1.engram.model",
         default_url: "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.engram.model",
-        default_sha256: "f3d0be1042fa5cd8bd17fb8d99db9b57bb69693e4c0c9b8487b3e2c785e52d5d",
+        default_sha256: "b112a10914f6e87ba59ca6a78c5a23619fd7aeb8fe27d324a6cb2b1502452cc0",
         wi_filename: "engram-1.wi.bin",
         wi_url: "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.wi.bin",
-        wi_sha256: "9ae85d273d79f7f931bd33bca256129d007c806db4d5407dfce0e90fef4fd371",
+        wi_sha256: "33ab044f4dc3cba676d3a136a7feba903de02ce83f5ae98c793a20a7e14df422",
         desc: "Default English local model (19.7 MiB, CPU-only, optional; lexical fast-path works offline)",
     },
     ModelSpec {
@@ -40,7 +40,7 @@ pub const MODEL_CATALOG: &[ModelSpec] = &[
         default_sha256: "bff7d6679c57d02257e760c82dff3e8113b966f0b11c746d763e552ae67d8eeb",
         wi_filename: "engram-1-multilingual.wi.bin",
         wi_url: "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/engram-1-multilingual.wi.bin",
-        wi_sha256: "c462e8454770bd8c9346d5977273b0dbf1d30258bc2686cc545a9243c3ed237e",
+        wi_sha256: "d1c4f1ef032ced8909726e216da855f149f2c67d1d274fdc2a1e941f3486336a",
         desc: "14-Language local model incl. EN/ZH/HI/Hinglish/ES/DE/FR/RO/JA/PT/AR (67.8 MiB, CPU-only)",
     },
 ];
