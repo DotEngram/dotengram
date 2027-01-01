@@ -1,8 +1,10 @@
 # DotEngram
 
-**One shared, 5 ms local memory for Claude Code, Codex, OpenCode, Gemini, and Cursor — powered by `engram-1` and portable `.engram` cartridges, with zero setup and no bloated `CLAUDE.md`.**
+**Memory you can plug in.** Save a project rule in one coding agent and use it in another. Stored and searched locally on your machine (`engram-1` + portable `.engram` cartridges, Apache-2.0).
 
-## Install
+*Early release: expect rough edges.*
+
+## Install (One-Command)
 
 ```bash
 curl -fsSL https://dotengram.com/install.sh | sh
@@ -26,13 +28,16 @@ Run `dotengram doctor` in a project to see the active memory cartridge, personal
 
 ---
 
-## How It Works (Effortless by Default)
+## How It Works
 
-1. **Exact 5 ms recall on every prompt — zero bloat** — Fires automatically and injects *only* the rules relevant to your current prompt (`~23–25` tokens instead of dumping a massive `CLAUDE.md`), and abstains (`0` tokens) on most off-topic prompts (**13 of 19** unanswerable Meridian queries; **0 of 200** false recalls on real-world chat turns).
-2. **One shared memory across every AI tool** — Claude Code, Codex, OpenCode, Gemini, Cursor, and T3 Code all read and write the exact same local `.engram` cartridges automatically through hooks and MCP.
-3. **Personal + project memory, automatically stacked** — Your personal coding preferences live in `~/.dotengram/me.engram` and follow you across every repository and AI tool, automatically merged with each project's rules on every prompt — zero extra flags or commands.
+1. **Fast local recall — zero context bloat** — Injects *only* the rules relevant to your current prompt (`~23–25` tokens instead of dumping a massive `CLAUDE.md`), and abstains (`0` tokens) on most off-topic prompts (**13 of 19** unanswerable Meridian queries; **0 of 200** false recalls on real-world chat turns).
+2. **One shared memory across your coding tools** — Every connected tool reads and writes the exact same local `.engram` cartridges:
+   - **Claude Code, Codex, Gemini CLI:** automatic prompt-submit recall hooks + MCP tools (`dotengram mcp`); Codex requires a one-time `/hooks` approval.
+   - **OpenCode (v1.x & v2.x):** zero-click auto-fire memory plugin (`dotengram hook --agent opencode`).
+   - **Cursor:** MCP tools (`dotengram mcp`) for on-demand recall and saving (MCP-only, no automatic per-prompt hook).
+3. **Personal + project memory, stacked automatically** — Your personal coding preferences live in `~/.dotengram/me.engram` and follow you across repositories and tools, automatically merged with the active project cartridge on every hook recall and MCP `dotengram_enrich` call.
 4. **Shared across git worktrees automatically** — Run Claude Code and Codex in parallel git worktrees of the same repository and they automatically share the same project rules, while separate nested repositories stay isolated.
-5. **Portable, never stale, zero lock-in** — Approve shared cartridges with `dotengram mount`, supersede outdated rules when replacements are clear, flag contradictions with `[⚠️ conflict]`, and export back to plain Markdown or JSONL anytime (`dotengram export`).
+5. **Portable, replaces clear updates, zero lock-in** — Approve shared cartridges with `dotengram mount`, retire superseded rules when a replacement is clear (keeping ambiguous or coexisting rules active and flagging contradictions with `[⚠️ conflict]`), undo the last save/update with `dotengram undo`, and export back to plain Markdown or JSONL anytime (`dotengram export`).
 6. **Optional session handoff (on-demand or opt-in)** — Snapshot and resume compact session context anytime on demand with `dotengram save` / `dotengram resume` (CLI or MCP). If you also want automatic rolling handoffs when switching agents or hitting quota (`~250` tokens max, 24h TTL, separate from permanent rules), opt in explicitly with `install.sh --with-handoff`, `dotengram handoff enable`, or `DOTENGRAM_HANDOFF=1` — fresh threads stay untouched and local session logs are never read unless you enable it.
 
 ---
@@ -42,7 +47,7 @@ Run `dotengram doctor` in a project to see the active memory cartridge, personal
 - **100% local, zero telemetry:** No cloud account, no analytics, no background daemon, no prompt logging, and zero network calls during recall.
 - **Clean fresh threads by default:** Automatic cross-agent handoff is **off by default**, `install.sh` does not wire `Stop` or `SessionStart` hooks unless you pass `--with-handoff`, and other tools' local session logs (`~/.codex/sessions/`, `~/.claude/projects/`) are never read unless you explicitly opt in (`dotengram handoff enable` or `DOTENGRAM_HANDOFF=1`).
 - **Visible activity & simple controls:** DotEngram reports recalls and saves directly to your host UI without asking the model to write a footer. Set `DOTENGRAM_DISPLAY=compact` (default), `expanded` to preview recalled/saved text, or `none` for silence. Turn off automatic saves persistently anytime with `dotengram auto-save disable` (or per-shell via `DOTENGRAM_AUTO_SAVE=0`, or during install via Custom / `--no-auto-save`) so prompts nudge instead of writing silently. [Host support and local activity log](integrations/README.md#memory-activity).
-- **Safe on untrusted files:** Every recalled rule (and every opt-in handoff field) is filtered fail-closed against local prompt-injection checks, risky policies never auto-save (`0/15` on adversarial red-team), `dotengram inspect team.engram` X-rays any cartridge with zero disk writes, and `--scope env:prod` gives deterministic `0.0%` cross-environment isolation.
+- **Filtered, and inspectable before mounting:** Every recalled rule (and every opt-in handoff field) passes local fail-closed prompt-injection checks, risky policies do not auto-save (`0/15` on adversarial red-team), `dotengram inspect team.engram` X-rays any cartridge with zero disk writes before you approve it with `dotengram mount`, and `--scope env:prod` gives deterministic `0.0%` cross-environment isolation.
 
 ---
 
