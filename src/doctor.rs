@@ -129,7 +129,12 @@ pub fn cmd_doctor(
         ("Claude Code",configured(&home.join(".claude/settings.json")) || configured_mcp(&home.join(".claude.json"))),
         ("Codex",configured(&home.join(".codex/hooks.json")) || configured(&repo_dir.join(".codex/hooks.json")) || configured_mcp(&home.join(".codex/config.toml"))),
         ("Gemini CLI",configured(&home.join(".gemini/settings.json"))),
-        ("OpenCode",home.join(".config/opencode/plugins/dotengram/dotengram.js").is_file() && home.join(".config/opencode/plugins/dotengram/package.json").is_file()),
+        (
+            "OpenCode",
+            (home.join(".config/opencode/plugins/dotengram/dotengram.js").is_file()
+                && home.join(".config/opencode/plugins/dotengram/package.json").is_file())
+                || home.join(".config/opencode/plugins/dotengram.js").is_file(),
+        ),
         ("Cursor",configured_mcp(&home.join(".cursor/mcp.json"))),
     ];
     let personal=home.join(".dotengram/me.engram").is_file();

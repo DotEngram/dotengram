@@ -13,6 +13,8 @@ use crate::os::{home_dir, write_atomic_durable};
 
 pub const OPENCODE_PLUGIN_JS: &str =
     include_str!("../integrations/harnesses/opencode/dotengram.js");
+pub const OPENCODE_V1_PLUGIN_JS: &str =
+    include_str!("../integrations/harnesses/opencode/dotengram-v1.js");
 pub const OPENCODE_PACKAGE_JSON: &str =
     include_str!("../integrations/harnesses/opencode/package.json");
 
@@ -34,8 +36,9 @@ impl DetectedTools {
         let gemini = home.join(".gemini").is_dir()
             || home.join(".t3").is_dir()
             || which_in_path("gemini");
-        let opencode =
-            home.join(".config/opencode").is_dir() || which_in_path("opencode");
+        let opencode = home.join(".config/opencode").is_dir()
+            || home.join(".opencode/bin/opencode").is_file()
+            || which_in_path("opencode");
         let cursor = home.join(".cursor").is_dir();
         Self {
             claude,
@@ -649,14 +652,65 @@ fn merge_codex_mcp_toml(path: &Path, connect: bool, mcp_bin: &str) -> String {
     }
 }
 
+fn parse_major_version(raw: &str) -> Option<u32> {
+    let digits: String = raw
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u32>().ok()
+    }
+}
+
+fn detect_opencode_major(home: &Path) -> Option<u32> {
+    if let Ok(ov) = std::env::var("DOTENGRAM_OPENCODE_VERSION") {
+        if !ov.trim().is_empty() {
+            return parse_major_version(&ov);
+        }
+    }
+    let home_bin = home.join(".opencode/bin/opencode");
+    let candidates: [&std::ffi::OsStr; 2] = [home_bin.as_os_str(), std::ffi::OsStr::new("opencode")];
+    for cand in candidates {
+        if cand == home_bin.as_os_str() && !home_bin.is_file() {
+            continue;
+        }
+        if let Ok(out) = std::process::Command::new(cand).arg("--version").output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout);
+                if let Some(m) = parse_major_version(&s) {
+                    return Some(m);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn write_opencode_plugin(home: &Path) -> io::Result<PathBuf> {
-    let oc_dir = home.join(".config/opencode/plugins/dotengram");
+    let plugins_dir = home.join(".config/opencode/plugins");
+    let oc_dir = plugins_dir.join("dotengram");
     let oc_file = oc_dir.join("dotengram.js");
-    let legacy_file = home.join(".config/opencode/plugins/dotengram.js");
+    let v1_file = plugins_dir.join("dotengram.js");
+    fs::create_dir_all(&plugins_dir)?;
+
+    if detect_opencode_major(home).is_some_and(|m| m < 2) {
+        if oc_dir.is_dir() {
+            let _ = fs::remove_dir_all(&oc_dir);
+        }
+        if v1_file.is_file() {
+            backup_once(&v1_file)?;
+        }
+        write_atomic_durable(&v1_file, OPENCODE_V1_PLUGIN_JS.as_bytes())?;
+        return Ok(v1_file);
+    }
+
     fs::create_dir_all(&oc_dir)?;
-    if legacy_file.is_file() {
-        backup_once(&legacy_file)?;
-        let _ = fs::remove_file(&legacy_file);
+    if v1_file.is_file() {
+        backup_once(&v1_file)?;
+        let _ = fs::remove_file(&v1_file);
     }
     if oc_file.is_file() {
         backup_once(&oc_file)?;

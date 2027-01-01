@@ -84,7 +84,9 @@ pub fn run_cli(args: &[String]) -> i32 {
             } else {
                 "PORTABLE_SCALAR_RUST"
             };
-            #[cfg(not(target_arch = "x86_64"))]
+            #[cfg(target_arch = "aarch64")]
+            let backend = "ARM64_NEON_RUST";
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
             let backend = "PORTABLE_SCALAR_RUST";
             println!("dotengram {} ({})", ENGRAM_VERSION_STR, backend);
             0

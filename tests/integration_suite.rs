@@ -1286,12 +1286,18 @@ fn activity_log_is_out_of_band_and_only_records_successes() {
 fn installer_ships_the_tested_opencode_plugin() {
     let installer = include_str!("../install.sh");
     let js = include_str!("../integrations/harnesses/opencode/dotengram.js");
+    let js_v1 = include_str!("../integrations/harnesses/opencode/dotengram-v1.js");
     let package = include_str!("../integrations/harnesses/opencode/package.json");
     assert_eq!(dotengram::connect::OPENCODE_PLUGIN_JS, js);
+    assert_eq!(dotengram::connect::OPENCODE_V1_PLUGIN_JS, js_v1);
     assert_eq!(dotengram::connect::OPENCODE_PACKAGE_JSON, package);
     assert!(!js.contains("end your final reply"));
     assert!(!js.contains("findCartridge"));
     assert!(!js.contains("findModel"));
+    assert!(!js_v1.contains("end your final reply"));
+    assert!(!js_v1.contains("findCartridge"));
+    assert!(!js_v1.contains("findModel"));
+    assert!(js_v1.lines().count() <= 90, "keep v1 plugin lean (got {} lines)", js_v1.lines().count());
     assert!(
         installer.lines().count() <= 250,
         "install.sh should stay small and auditable (got {} lines)",
@@ -4229,4 +4235,122 @@ asking for permission for ordinary editorial decisions.
 
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn test_opencode_v1_v2_wiring_and_codex_silent_default_notice() {
+    let dir = temp_dir("oc12_codex_disp");
+    let home = dir.join("home");
+    let repo = dir.join("repo");
+    fs::create_dir_all(home.join(".config/opencode")).unwrap();
+    fs::create_dir_all(repo.join(".git")).unwrap();
+
+    // 1. OpenCode v1.x installs top-level plugins/dotengram.js and doctor detects it
+    let o_v1 = Command::new(bin_path())
+        .args(["connect", "--yes", "--no-model"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_OPENCODE_VERSION", "1.18.28")
+        .output()
+        .unwrap();
+    assert!(o_v1.status.success(), "connect v1 failed: {}", String::from_utf8_lossy(&o_v1.stderr));
+    let v1_path = home.join(".config/opencode/plugins/dotengram.js");
+    let v2_dir = home.join(".config/opencode/plugins/dotengram");
+    assert!(v1_path.is_file(), "v1 plugin file must be installed");
+    assert!(!v2_dir.exists(), "v2 dir must not be installed on OpenCode 1.x");
+    assert!(fs::read_to_string(&v1_path).unwrap().contains("experimental.chat.system.transform"));
+
+    let o_doc = Command::new(bin_path())
+        .args(["doctor"])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    let doc_s = String::from_utf8_lossy(&o_doc.stdout);
+    assert!(doc_s.contains("OpenCode  configured"), "doctor must report OpenCode v1 configured: {doc_s}");
+
+    // 2. Switching to OpenCode v2.x installs plugins/dotengram/{dotengram.js,package.json} and removes v1 file
+    let o_v2 = Command::new(bin_path())
+        .args(["connect", "--yes", "--no-model"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_OPENCODE_VERSION", "opencode v2.7.0")
+        .output()
+        .unwrap();
+    assert!(o_v2.status.success());
+    assert!(!v1_path.exists(), "v1 plugin file should be removed when upgrading to v2");
+    assert!(v2_dir.join("dotengram.js").is_file() && v2_dir.join("package.json").is_file());
+
+    // Disconnect cleans up cleanly
+    let o_disc = Command::new(bin_path())
+        .args(["disconnect"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .output()
+        .unwrap();
+    assert!(o_disc.status.success());
+    assert!(!v1_path.exists() && !v2_dir.exists());
+
+    // 3. Codex hook omits systemMessage by default (avoiding Codex/T3 amber warning icon),
+    //    while honoring explicit DOTENGRAM_DISPLAY=compact|expanded and keeping Claude Code default visible.
+    let o_rem = Command::new(bin_path())
+        .args(["remember", "--key", "pkg_rule", "--text", "Always use pnpm instead of npm in this repo."])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    assert!(o_rem.status.success());
+
+    let run_agent_hook = |agent: &str, disp_opt: Option<&str>| {
+        let payload = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": repo.to_str().unwrap(),
+            "prompt": "Should I use npm or pnpm to install packages?"
+        });
+        let mut cmd = Command::new(bin_path());
+        cmd.args(["hook", "--agent", agent])
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("DOTENGRAM_NO_MODEL", "1")
+            .env("DOTENGRAM_HANDOFF", "0")
+            .env_remove("DOTENGRAM_DISPLAY")
+            .env_remove("DOTENGRAM_VISIBILITY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if let Some(d) = disp_opt {
+            cmd.env("DOTENGRAM_DISPLAY", d);
+        }
+        let mut ch = cmd.spawn().unwrap();
+        ch.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&ch.wait_with_output().unwrap().stdout).unwrap()
+    };
+
+    let v_codex_def = run_agent_hook("codex", None);
+    assert!(
+        v_codex_def["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("pnpm"),
+        "codex must still inject memory context: {v_codex_def}"
+    );
+    assert!(
+        v_codex_def.get("systemMessage").is_none(),
+        "codex default must omit systemMessage so Codex/T3 does not render an amber warning: {v_codex_def}"
+    );
+
+    let v_codex_exp = run_agent_hook("codex", Some("compact"));
+    assert!(
+        v_codex_exp["systemMessage"].as_str().unwrap_or("").contains("recalled 1 memory"),
+        "codex explicit DOTENGRAM_DISPLAY=compact must still emit systemMessage: {v_codex_exp}"
+    );
+
+    let v_claude_def = run_agent_hook("claude-code", None);
+    assert!(
+        v_claude_def["systemMessage"].as_str().unwrap_or("").contains("recalled 1 memory"),
+        "claude-code default must keep compact systemMessage: {v_claude_def}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

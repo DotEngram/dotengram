@@ -101,11 +101,18 @@ pub fn kvec_dot_f32_i8(q: &[f32], k_slot: &[u8], dim: usize) -> f32 {
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
         return unsafe { kvec_dot_f32_i8_avx2(q.as_ptr(), kb.as_ptr() as *const i8, dim) } * scale;
     }
-    let mut sum = 0.0f32;
-    for i in 0..dim {
-        sum += q[i] * (kb[i] as i8 as f32);
+    #[cfg(target_arch = "aarch64")]
+    {
+        (unsafe { kvec_dot_f32_i8_neon(q.as_ptr(), kb.as_ptr() as *const i8, dim) }) * scale
     }
-    sum * scale
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut sum = 0.0f32;
+        for i in 0..dim {
+            sum += q[i] * (kb[i] as i8 as f32);
+        }
+        sum * scale
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -139,6 +146,32 @@ unsafe fn kvec_dot_f32_i8_avx2(q: *const f32, kb: *const i8, dim: usize) -> f32 
     sum
 }
 
+#[cfg(target_arch = "aarch64")]
+unsafe fn kvec_dot_f32_i8_neon(q: *const f32, kb: *const i8, dim: usize) -> f32 {
+    use std::arch::aarch64::*;
+    let mut acc0 = vdupq_n_f32(0.0);
+    let mut acc1 = vdupq_n_f32(0.0);
+    let mut acc2 = vdupq_n_f32(0.0);
+    let mut acc3 = vdupq_n_f32(0.0);
+    let mut i = 0usize;
+    while i + 16 <= dim {
+        let b = vld1q_s8(kb.add(i));
+        let lo16 = vmovl_s8(vget_low_s8(b));
+        let hi16 = vmovl_s8(vget_high_s8(b));
+        acc0 = vfmaq_f32(acc0, vld1q_f32(q.add(i)), vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16))));
+        acc1 = vfmaq_f32(acc1, vld1q_f32(q.add(i + 4)), vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16))));
+        acc2 = vfmaq_f32(acc2, vld1q_f32(q.add(i + 8)), vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi16))));
+        acc3 = vfmaq_f32(acc3, vld1q_f32(q.add(i + 12)), vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi16))));
+        i += 16;
+    }
+    let mut sum = vaddvq_f32(vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3)));
+    while i < dim {
+        sum += *q.add(i) * (*kb.add(i) as f32);
+        i += 1;
+    }
+    sum
+}
+
 #[inline]
 pub fn dot_f32_slice(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
@@ -146,11 +179,34 @@ pub fn dot_f32_slice(a: &[f32], b: &[f32]) -> f32 {
     if n >= 8 && is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
         return unsafe { dot_f32_avx2(a.as_ptr(), b.as_ptr(), n) };
     }
+    #[cfg(target_arch = "aarch64")]
+    if n >= 4 {
+        return unsafe { dot_f32_neon(a.as_ptr(), b.as_ptr(), n) };
+    }
     let mut s = 0.0f32;
     for i in 0..n {
         s += a[i] * b[i];
     }
     s
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn dot_f32_neon(a: *const f32, b: *const f32, n: usize) -> f32 {
+    use std::arch::aarch64::*;
+    let mut acc0 = vdupq_n_f32(0.0);
+    let mut acc1 = vdupq_n_f32(0.0);
+    let mut i = 0usize;
+    while i + 8 <= n {
+        acc0 = vfmaq_f32(acc0, vld1q_f32(a.add(i)), vld1q_f32(b.add(i)));
+        acc1 = vfmaq_f32(acc1, vld1q_f32(a.add(i + 4)), vld1q_f32(b.add(i + 4)));
+        i += 8;
+    }
+    let mut sum = vaddvq_f32(vaddq_f32(acc0, acc1));
+    while i < n {
+        sum += *a.add(i) * *b.add(i);
+        i += 1;
+    }
+    sum
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -703,17 +759,30 @@ impl Cartridge {
                     kvec_dot_f32_i8_avx2(q.as_ptr(), k_slot.as_ptr().add(4) as *const i8, self.k_dim)
                 } * scale;
             }
-            let kb = &k_slot[4..4 + self.k_dim];
-            let mut sum = 0.0f32;
-            for i in 0..self.k_dim {
-                sum += q[i] * (kb[i] as i8 as f32);
+            #[cfg(target_arch = "aarch64")]
+            {
+                (unsafe {
+                    kvec_dot_f32_i8_neon(q.as_ptr(), k_slot.as_ptr().add(4) as *const i8, self.k_dim)
+                }) * scale
             }
-            sum * scale
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let kb = &k_slot[4..4 + self.k_dim];
+                let mut sum = 0.0f32;
+                for i in 0..self.k_dim {
+                    sum += q[i] * (kb[i] as i8 as f32);
+                }
+                sum * scale
+            }
         } else {
             let ptr = unsafe { b.as_ptr().add(off) as *const f32 };
             #[cfg(target_arch = "x86_64")]
             if self.has_avx2_fma && self.k_dim >= 8 {
                 return unsafe { dot_f32_avx2(q.as_ptr(), ptr, self.k_dim) };
+            }
+            #[cfg(target_arch = "aarch64")]
+            if self.k_dim >= 4 {
+                return unsafe { dot_f32_neon(q.as_ptr(), ptr, self.k_dim) };
             }
             let ks = unsafe { std::slice::from_raw_parts(ptr, self.k_dim) };
             let mut s = 0.0f32;
