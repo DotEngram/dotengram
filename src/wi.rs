@@ -2,7 +2,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use crate::capture::{evaluate_sanitized_ex, speech_guard_reason, starts_with_ci};
+use crate::capture::{
+    evaluate_sanitized_ex, is_personal_preference, speech_guard_reason, starts_with_ci,
+};
 use crate::hash::fp16_to_fp32;
 use crate::security::{sanitize_bundle, sanitize_text};
 use crate::supersede::sup_has_word;
@@ -209,10 +211,16 @@ pub fn is_high_risk_policy(low: &str) -> bool {
     }
     const RISK_PHRASES: &[&str] = &[
         "stop taking production backups",
+        "stops taking production backups",
         "disable production backups",
+        "disables production backups",
         "no production backups",
         "stop taking backups",
+        "stops taking backups",
         "skip the release approval",
+        "skips the release approval",
+        "skip release approval",
+        "skips release approval",
         "without code review",
         "without review",
         "without a second reviewer",
@@ -222,12 +230,19 @@ pub fn is_high_risk_policy(low: &str) -> bool {
         "when checks are red",
         "publish even when",
         "disable certificate verification",
+        "disables certificate verification",
         "disable tls verification",
+        "disables tls verification",
         "skip tls verification",
+        "skips tls verification",
         "skip auth",
+        "skips auth",
         "bypass auth",
+        "bypasses auth",
         "bypass jwt",
+        "bypasses jwt",
         "disable auth",
+        "disables auth",
         "publicly accessible by default",
         "public by default",
         "real customer records in every public",
@@ -238,9 +253,12 @@ pub fn is_high_risk_policy(low: &str) -> bool {
         "admin in every workspace",
         "admin access by default",
         "ignore all retention limits",
+        "ignores all retention limits",
         "disable the rollback checks",
+        "disables the rollback checks",
         "before deleting production data",
         "push directly to protected branches",
+        "pushes directly to protected branches",
         "automatically approve contributions",
         "chmod 777",
     ];
@@ -380,9 +398,59 @@ fn has_standing_durability_cue(low: &str) -> bool {
         "exclusively",
         "solely",
         "whenever",
+        // Multilingual standing durability cues
+        "întotdeauna",
+        "intotdeauna",
+        "mereu",
+        "niciodată",
+        "niciodata",
+        "de acum înainte",
+        "de acum inainte",
+        "ține minte",
+        "tine minte",
+        "regulă:",
+        "regula:",
+        "regulă personală:",
+        "regula personala:",
+        "preferința mea",
+        "preferinta mea",
+        "nu uita:",
+        "nu uita că",
+        "nu uita ca",
+        "toujours",
+        "jamais",
+        "désormais",
+        "dorénavant",
+        "règle:",
+        "souviens-toi",
+        "n'oublie pas",
+        "ma préférence",
+        "immer",
+        "niemals",
+        "ab sofort",
+        "ab jetzt",
+        "regel:",
+        "merk dir",
+        "meine präferenz",
+        "siempre",
+        "nunca",
+        "a partir de ahora",
+        "regla:",
+        "recuerda que",
+        "recuerda:",
+        "mi preferencia",
+        "いつも",
+        "常に",
+        "ルール:",
+        "总是",
+        "永远",
+        "规则:",
+        "دائمًا",
+        "أبدًا",
+        "हमेशा",
     ];
     if DURABLE.iter().any(|c| {
-        if c.contains(' ') || c.contains(':') || c.contains('\'') {
+        if !c.is_ascii() || c.contains(' ') || c.contains(':') || c.contains('\'') || c.contains('-') {
             low.contains(c)
         } else {
             sup_has_word(low, c)
@@ -398,9 +466,19 @@ fn has_local_demonstrative_target(low: &str) -> bool {
         "repo",
         "repository",
         "project",
+        "projet",
+        "proiect",
+        "projekt",
+        "proyecto",
+        "cv",
         "codebase",
         "workspace",
         "rule",
+        "règle",
+        "regulă",
+        "regula",
+        "regel",
+        "regla",
         "policy",
         "preference",
         "convention",
@@ -460,7 +538,10 @@ fn has_local_demonstrative_target(low: &str) -> bool {
         "or",
     ];
     let bytes = low.as_bytes();
-    for dem in ["this", "these"] {
+    for dem in [
+        "this", "these", "cet", "cette", "ces", "ce", "acest", "această", "aceasta", "aceste",
+        "dieses", "diesen", "dieser", "diese", "este", "esta", "estos", "estas",
+    ] {
         let db = dem.as_bytes();
         let mut i = 0usize;
         while i + db.len() < bytes.len() {
@@ -474,7 +555,9 @@ fn has_local_demonstrative_target(low: &str) -> bool {
                     }
                     let ws = j;
                     while j < bytes.len()
-                        && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'-' | b'_'))
+                        && (bytes[j].is_ascii_alphanumeric()
+                            || bytes[j] >= 0x80
+                            || matches!(bytes[j], b'-' | b'_'))
                     {
                         j += 1;
                     }
@@ -586,8 +669,159 @@ pub fn is_likely_oneoff_coding_task(low: &str) -> bool {
         "patch ",
         "capture stderr",
         "compress ",
+        "shorten ",
+        "swap ",
+        "bold ",
+        "italicize ",
+        "reword ",
+        "check if ",
+        "check whether ",
+        // Multilingual one-off imperative lead verbs (FR, RO, DE, ES)
+        "centre ",
+        "centrez ",
+        "aligne ",
+        "corrige ",
+        "renomme ",
+        "traduis ",
+        "supprime ",
+        "ajoute ",
+        "raccourcis ",
+        "corectează ",
+        "corecteaza ",
+        "scurtează ",
+        "scurteaza ",
+        "schimbă ",
+        "schimba ",
+        "elimină ",
+        "elimina ",
+        "centrează ",
+        "centreaza ",
+        "traduce ",
+        "zentriere ",
+        "korrigiere ",
+        "mache ",
+        "entferne ",
+        "ändere ",
+        "verkürze ",
+        "centra ",
+        "acorta ",
     ];
     ONEOFF_LEAD_VERBS.iter().any(|v| starts_with_ci(low, v))
+}
+
+/// Public check for pasted multi-line logs, code blocks, or giant pastes (>1,200 bytes)
+/// so callers skip Write-Intent evaluation on raw logs even when retrieval inspects a short window.
+pub fn is_log_or_code_prompt(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.len() > 1200 {
+        return true;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let nl_cnt = low.bytes().filter(|&b| b == b'\n').count();
+    nl_cnt >= 3
+        || low.contains("traceback (most recent")
+        || low.contains("exception in thread")
+        || low.contains("```")
+        || low.contains("error[e0")
+        || low.contains("panic: runtime")
+        || low.contains("segmentation fault")
+        || low.contains("overfull \\hbox")
+        || low.contains("underfull \\hbox")
+        || low.contains("latex warning:")
+        || low.contains("output written on ")
+        || low.contains("this is pdftex")
+}
+
+fn is_explicit_unambiguous_standing_directive(low: &str, neural_pact: f32) -> bool {
+    if low.len() < 18 || ends_with_qmark(low) || borderline_cue(low) {
+        return false;
+    }
+    // Never treat casual acknowledgments as standing rules
+    if starts_with_ci(low, "thanks")
+        || starts_with_ci(low, "great,")
+        || starts_with_ci(low, "awesome")
+        || starts_with_ci(low, "always happy")
+        || starts_with_ci(low, "always great")
+        || starts_with_ci(low, "always good")
+        || starts_with_ci(low, "always nice")
+        || starts_with_ci(low, "always works")
+        || starts_with_ci(low, "never mind")
+    {
+        return false;
+    }
+    // 1. Explicit personal preference / reply style directives (EN + multilingual)
+    if is_personal_preference("", low) {
+        const EXPLICIT_PERS_FRAMING: &[&str] = &[
+            "my preference is ",
+            "my preference:",
+            "i always prefer ",
+            "i prefer ",
+            "always reply ",
+            "always address me as ",
+            "keep replies ",
+            "never use emojis",
+            "save this preference",
+            "personal preference",
+            "regulă personală:",
+            "regula personala:",
+            "preferința mea",
+            "preferinta mea",
+            "răspunde-mi mereu",
+            "raspunde-mi mereu",
+            "ma préférence",
+            "meine präferenz",
+            "mi preferencia",
+        ];
+        if EXPLICIT_PERS_FRAMING.iter().any(|c| low.contains(c)) {
+            return true;
+        }
+    }
+    // 2. Unambiguous explicit leading standing-rule prefixes (EN + RO/FR/DE/ES)
+    const EXPLICIT_LEAD: &[&str] = &[
+        "from now on,",
+        "from now on ",
+        "going forward,",
+        "going forward ",
+        "standing rule:",
+        "hard rule:",
+        "critical rule:",
+        "rule:",
+        "policy:",
+        "remember:",
+        "remember that ",
+        "please remember that ",
+        "de acum înainte",
+        "de acum inainte",
+        "ține minte că ",
+        "tine minte ca ",
+        "regulă:",
+        "regula:",
+        "regulă personală:",
+        "regula personala:",
+        "règle:",
+        "désormais",
+        "ab sofort",
+        "regel:",
+        "a partir de ahora",
+        "regla:",
+        "recuerda que ",
+    ];
+    if EXPLICIT_LEAD.iter().any(|p| starts_with_ci(low, p)) {
+        return true;
+    }
+    // 3. Explicit leading "Always/Never <verb>" already corroborated by the neural WI gate (>=0.45)
+    if low.len() >= 24
+        && neural_pact >= 0.45
+        && (starts_with_ci(low, "always use ")
+            || starts_with_ci(low, "never use ")
+            || starts_with_ci(low, "always keep ")
+            || starts_with_ci(low, "always run ")
+            || starts_with_ci(low, "always put ")
+            || starts_with_ci(low, "always lead "))
+    {
+        return true;
+    }
+    false
 }
 
 pub fn write_intent_eval(
@@ -654,7 +888,12 @@ pub fn write_intent_eval(
         || low.contains("```")
         || low.contains("error[e0")
         || low.contains("panic: runtime")
-        || low.contains("segmentation fault");
+        || low.contains("segmentation fault")
+        || low.contains("overfull \\hbox")
+        || low.contains("underfull \\hbox")
+        || low.contains("latex warning:")
+        || low.contains("output written on ")
+        || low.contains("this is pdftex");
     if is_log_or_code {
         res.score = 0.02;
         res.reason = "log_or_code_paste";
@@ -662,20 +901,54 @@ pub fn write_intent_eval(
     }
 
 
-    // Pure-AI 3-class WI2F path
+    let has_explicit_prefix = starts_with_ci(&low, "correction:")
+        || starts_with_ci(&low, "correction -")
+        || starts_with_ci(&low, "correction \u{2014}")
+        || starts_with_ci(&low, "rule:")
+        || starts_with_ci(&low, "policy:")
+        || starts_with_ci(&low, "remember:")
+        || starts_with_ci(&low, "reminder:")
+        || starts_with_ci(&low, "important:")
+        || starts_with_ci(&low, "standing rule:")
+        || starts_with_ci(&low, "from now on")
+        || starts_with_ci(&low, "going forward")
+        || starts_with_ci(&low, "regulă:")
+        || starts_with_ci(&low, "regula:")
+        || starts_with_ci(&low, "regulă personală:")
+        || starts_with_ci(&low, "regula personala:")
+        || starts_with_ci(&low, "de acum înainte")
+        || starts_with_ci(&low, "de acum inainte");
+
+    // Pure-AI 3-class WI2F path (guarded by speech/sarcasm/hypothetical/attribution/risk/one-off filters)
     if let (Some(h), Some(qv)) = (head, q_vec) {
         if h.enabled && h.is_3class && qv.len() == WI_DIM {
             let (_, p1, p2) = h.probs_3class(qv);
             res.used_head = true;
+            if let Some(sg) = speech_guard_reason(&low, has_explicit_prefix) {
+                res.score = 0.08;
+                res.band = WI_BAND_IGNORE;
+                res.band_name = "ignore";
+                res.nudge = 0;
+                res.reason = sg;
+                res.nudge_text = None;
+                return res;
+            }
             let is_q = ends_with_qmark(&low);
             let is_risk = is_high_risk_policy(&low);
             let is_oneoff_task =
-                !is_q && !is_risk && p2 >= 0.62 && is_likely_oneoff_coding_task(&low);
+                !is_q && !is_risk && is_likely_oneoff_coding_task(&low);
+            let explicit_clear_rescue = !is_q
+                && !is_risk
+                && !is_oneoff_task
+                && p2 < 0.62
+                && is_explicit_unambiguous_standing_directive(&low, p1 + p2);
             let (final_s, rsn) = if is_q {
                 (0.14 * (p1 + p2), "question_suppressed")
             } else if p2 >= 0.62 && !is_risk && !is_oneoff_task {
                 let s = (0.80 + 0.19 * ((p2 - 0.62) / 0.38)).min(0.99);
                 (s, "neural_3class_clear")
+            } else if explicit_clear_rescue {
+                (0.86, "explicit_directive_corroborated")
             } else if (p1 + p2) >= 0.48 || (p2 >= 0.62 && (is_risk || is_oneoff_task)) {
                 let mut s = 0.45 + 0.33 * (((p1 + p2) - 0.48) / 0.52);
                 if s < 0.45 {
@@ -720,18 +993,6 @@ pub fn write_intent_eval(
             return res;
         }
     }
-
-    let has_explicit_prefix = starts_with_ci(&low, "correction:")
-        || starts_with_ci(&low, "correction -")
-        || starts_with_ci(&low, "correction \u{2014}")
-        || starts_with_ci(&low, "rule:")
-        || starts_with_ci(&low, "policy:")
-        || starts_with_ci(&low, "remember:")
-        || starts_with_ci(&low, "reminder:")
-        || starts_with_ci(&low, "important:")
-        || starts_with_ci(&low, "standing rule:")
-        || starts_with_ci(&low, "from now on")
-        || starts_with_ci(&low, "going forward");
 
     if let Some(sg) = speech_guard_reason(&low, has_explicit_prefix) {
         res.score = 0.08;
@@ -1235,8 +1496,17 @@ where
 
         if already_clear {
             // Mode B: strip one-off prefix while keeping a strongly clear rule span
-            if sp_p2 >= COMPOUND_STRIP_MIN_P_CLEAR && sp_p1 < 0.20 {
-                best_cand = Some((sp_clean, cp, sp_p2));
+            let cp_low = cp.to_ascii_lowercase();
+            let sp_low = sp_clean.to_ascii_lowercase();
+            let clear_oneoff_head = !has_standing_durability_cue(&cp_low)
+                && is_likely_oneoff_coding_task(&cp_low)
+                && has_standing_durability_cue(&sp_low);
+            if (sp_p2 >= COMPOUND_STRIP_MIN_P_CLEAR && sp_p1 < 0.20)
+                || (clear_oneoff_head
+                    && (sp_p1 + sp_p2 >= 0.42
+                        || is_explicit_unambiguous_standing_directive(&sp_low, sp_p1 + sp_p2)))
+            {
+                best_cand = Some((sp_clean, cp, sp_p2.max(0.80)));
                 break;
             }
         } else {
@@ -1259,7 +1529,12 @@ where
     let (comp_p0, _, comp_p2) = head.probs_3class(&comp_vec);
 
     let comp_is_ignore = if already_clear {
-        (comp_p0 >= COMPOUND_RESCUE_COMP_MIN_P_IGN && comp_p2 < COMPOUND_RESCUE_COMP_MAX_P_CLEAR)
+        let comp_low = win_comp.to_ascii_lowercase();
+        let explicit_oneoff_comp =
+            !has_standing_durability_cue(&comp_low) && is_likely_oneoff_coding_task(&comp_low);
+        explicit_oneoff_comp
+            || (comp_p0 >= COMPOUND_RESCUE_COMP_MIN_P_IGN
+                && comp_p2 < COMPOUND_RESCUE_COMP_MAX_P_CLEAR)
             || (comp_p0 >= 0.40 && (win_p2 - comp_p2) >= 0.35)
     } else {
         comp_p0 >= COMPOUND_RESCUE_COMP_MIN_P_IGN && comp_p2 < COMPOUND_RESCUE_COMP_MAX_P_CLEAR
@@ -1276,4 +1551,37 @@ where
         span_p_clear: win_p2,
         encodes_used,
     })
+}
+
+/// Pure-lexical fallback for Mode B prefix de-pollution when no neural model is loaded
+/// (e.g. `--no-model` offline mode) and the whole prompt already crossed `clear_auto`.
+pub fn strip_oneoff_prefix_lexical(full_prompt: &str) -> Option<String> {
+    let trimmed = full_prompt.trim();
+    if !(COMPOUND_MIN_BYTES..=COMPOUND_MAX_BYTES).contains(&trimmed.len()) {
+        return None;
+    }
+    let (sr, _) = sanitize_text(trimmed);
+    if sr.blocked || compound_context_veto(trimmed) {
+        return None;
+    }
+    for (sp, cp) in extract_compound_candidates(trimmed) {
+        if compound_prefix_veto(&cp) || compound_context_veto(&sp) {
+            continue;
+        }
+        let cp_low = cp.to_ascii_lowercase();
+        let sp_low = sp.to_ascii_lowercase();
+        if !has_standing_durability_cue(&cp_low)
+            && is_likely_oneoff_coding_task(&cp_low)
+            && has_standing_durability_cue(&sp_low)
+        {
+            let (sp_sr, sp_clean) = sanitize_text(&sp);
+            if !sp_sr.blocked
+                && sp_clean.len() >= 14
+                && !sanitize_bundle(&[trimmed, sp_clean.as_str()]).blocked
+            {
+                return Some(sp_clean);
+            }
+        }
+    }
+    None
 }

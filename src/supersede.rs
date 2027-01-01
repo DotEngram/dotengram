@@ -283,6 +283,9 @@ pub fn extract_subject_tokens(s: &str) -> Vec<String> {
         for &ch in &b[st..st + wl] {
             low.push(ch.to_ascii_lowercase() as char);
         }
+        if subj_is_generic(&low) {
+            continue;
+        }
         if low.len() >= 5 && low.ends_with('s') && !low.ends_with("ss") {
             low.pop();
         }
@@ -1260,4 +1263,65 @@ pub fn should_auto_supersede_captured_rule(
     }
 
     false
+}
+
+/// Shared active-conflict detector used by both `dotengram doctor` and `dotengram hygiene`
+/// so both commands report the exact same conflict count and conflicting key pairs.
+/// Respects explicit scopes, disjoint temporal intervals, disjoint qualifiers (e.g. UK vs US,
+/// frontend vs CLI, prod vs staging), and skips auto-generated `map_mod_*` architecture rows.
+pub fn detect_active_conflicts(blks: &[crate::cartridge::JsonlBlock]) -> Vec<(String, String)> {
+    let lim = blks.len().min(256);
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut flagged_explicit: Vec<usize> = Vec::new();
+    for i in 0..lim {
+        let bi = &blks[i];
+        if !bi.alive || bi.key.starts_with("map_mod_") {
+            continue;
+        }
+        if bi.scope_tags.contains("conflict_check")
+            || bi.text.contains("conflict]")
+            || bi.text.contains("[CONFLICT_CHECK]")
+        {
+            flagged_explicit.push(i);
+            continue;
+        }
+        for bj in blks.iter().take(lim).skip(i + 1) {
+            if !bj.alive || bj.key.starts_with("map_mod_") {
+                continue;
+            }
+            if norm_scope_for_supersede(&bi.scope_tags) != norm_scope_for_supersede(&bj.scope_tags)
+            {
+                continue;
+            }
+            if crate::temporal::intervals_are_disjoint(
+                bi.valid_from_epoch,
+                bi.valid_until_epoch,
+                bj.valid_from_epoch,
+                bj.valid_until_epoch,
+            ) {
+                continue;
+            }
+            if has_disjoint_qualifiers(&bi.text, &bj.text) {
+                continue;
+            }
+            let qa = extract_target_qualifiers(&bi.text);
+            let qb = extract_target_qualifiers(&bj.text);
+            if qualifiers_conflict(&qa, &qb) {
+                continue;
+            }
+            let (cs, _) = crate::contradict::contradict_score_pair(
+                &bi.key, &bi.text, &bj.key, &bj.text, 0.0,
+            );
+            if cs >= 0.60 {
+                pairs.push((bi.key.clone(), bj.key.clone()));
+            }
+        }
+    }
+    for idx in flagged_explicit {
+        let k = &blks[idx].key;
+        if !pairs.iter().any(|(a, b)| a == k || b == k) {
+            pairs.push((k.clone(), "conflict_check".to_string()));
+        }
+    }
+    pairs
 }

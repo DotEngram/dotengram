@@ -582,6 +582,9 @@ fn handle_remember(
         checked += 1;
     }
 
+    let now_ep = now_epoch();
+    let new_dsig = crate::hygiene::build_dup_sig(&clean);
+    let new_subj = crate::supersede::extract_subject_tokens(&clean);
     let mut mv = 0i32;
     let mut superseded = 0i32;
     let mut retired_undo: Vec<crate::undo::UndoRetired> = Vec::new();
@@ -625,6 +628,47 @@ fn handle_remember(
             });
             b.alive = false;
             superseded += 1;
+        } else if !intervals_are_disjoint(b.valid_from_epoch, b.valid_until_epoch, vf_ep, vu_ep)
+            && b.scope_tags == norm_sc
+            && !crate::supersede::has_disjoint_qualifiers(&b.text, &clean)
+        {
+            // Deduplicate against an existing near-duplicate rule (e.g. hook auto-save followed
+            // seconds later by agent MCP `dotengram_remember` with a rephrased title/key).
+            let old_dsig = crate::hygiene::build_dup_sig(&b.text);
+            let dsim = crate::hygiene::dup_similarity(
+                &old_dsig,
+                &new_dsig,
+                &b.key,
+                &b.text,
+                &clean_k,
+                &clean,
+                &b.scope_tags,
+                &norm_sc,
+            );
+            let recent_hook_dup = b.source_file == "capture-hook"
+                && b.created_epoch > 0
+                && now_ep.saturating_sub(b.created_epoch) <= 120
+                && {
+                    let old_subj = crate::supersede::extract_subject_tokens(&b.text);
+                    let shared = old_subj
+                        .iter()
+                        .filter(|t| new_subj.iter().any(|u| u == *t))
+                        .count();
+                    let min_l = old_subj.len().min(new_subj.len());
+                    shared >= 2 && min_l > 0 && shared * 2 >= min_l
+                };
+            if dsim >= 0.72 || recent_hook_dup {
+                if b.version > mv {
+                    mv = b.version;
+                }
+                retired_undo.push(crate::undo::UndoRetired {
+                    key: b.key.clone(),
+                    version: b.version,
+                    preview: crate::undo::make_preview(&b.text),
+                });
+                b.alive = false;
+                superseded += 1;
+            }
         }
     }
 

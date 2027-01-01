@@ -4605,3 +4605,225 @@ fn test_doctor_break_things_exact_fixes() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_real_project_stress_fixes_all_seven_findings() {
+    let dir = temp_dir("stress_all7");
+    let home = dir.join("home");
+    let repo = dir.join("repo");
+    fs::create_dir_all(home.join(".dotengram/models")).unwrap();
+    fs::create_dir_all(home.join(".config/opencode")).unwrap();
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("content")).unwrap();
+    fs::create_dir_all(repo.join("template")).unwrap();
+    fs::create_dir_all(repo.join(".agents/skills/cv-edit")).unwrap();
+
+    // 1. Setup + mapper: .json, .tex, .agents/skills/, executable script, (1 file) grammar, >420-char split
+    fs::write(repo.join("content/cv.json"), "{\"name\":\"Test\"}\n").unwrap();
+    fs::write(repo.join("template/cv.tex"), "\\documentclass{article}\n").unwrap();
+    fs::write(repo.join(".agents/skills/cv-edit/SKILL.md"), "# Skill\n").unwrap();
+    let cv_script = repo.join("cv");
+    fs::write(&cv_script, "#!/bin/sh\necho ok\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&cv_script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        repo.join("AGENTS.md"),
+        "# Local CV\n\n\
+        - Protect template/, scripts/, cv, policy.json, toolchain.lock.json, protected.sha256.json, the formatting baseline Git tag, and the archived baseline. Do not shrink text, margins or spacing to fit. Default: one page. Reuse the existing section styles; ordinary wrapping and movement are allowed.\n\
+        - Run ./cv build --label 'request summary', inspect **every** generated page in output/pdf/page-*.png, and deliver a clickable absolute link to the PDF path printed for the immutable saved revision. Summarize substantive wording changes and report formatting checks plus any inherited warnings. The stable convenience PDF is output/pdf/andrei-bucur-cv.pdf. A failed build does not replace the previous PDF. Never deliver a stale PDF as the new result. After inspecting the pages, record it with ./cv review REVISION_ID --note 'All pages checked'.\n\
+        - For edit source only, run ./cv build --source-only and return the saved source with an explicit PDF not rebuilt note. No compiler is needed for that mode. Never compile through an editor or another renderer as a shortcut.\n",
+    )
+    .unwrap();
+
+    // Copy optional EN model if present
+    let has_en = std::env::var("DOTENGRAM_TEST_MODEL_EN")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
+    if let Some(ref mp) = has_en {
+        fs::copy(mp, home.join(".dotengram/models/engram-1.engram.model")).unwrap();
+        let wi_src = mp.with_file_name("engram-1.wi.bin");
+        if wi_src.is_file() {
+            fs::copy(&wi_src, home.join(".dotengram/models/engram-1.wi.bin")).unwrap();
+        }
+    }
+    let has_ml = std::env::var("DOTENGRAM_TEST_MODEL_ML")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
+
+    // OpenCode v1 connect must NOT print trailing slash on dotengram.js file
+    let o_conn = Command::new(bin_path())
+        .args(["connect", "--yes", "--no-model"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_OPENCODE_VERSION", "1.18.28")
+        .output()
+        .unwrap();
+    let conn_s = String::from_utf8_lossy(&o_conn.stdout);
+    assert!(
+        conn_s.contains("dotengram.js)") && !conn_s.contains("dotengram.js/)"),
+        "OpenCode v1 connect must not print trailing slash on file: {conn_s}"
+    );
+
+    let mut setup_cmd = Command::new(bin_path());
+    setup_cmd
+        .args(["setup"])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home);
+    if has_en.is_none() {
+        setup_cmd.env("DOTENGRAM_NO_MODEL", "1");
+    }
+    assert!(setup_cmd.output().unwrap().status.success());
+
+    let blks_raw = fs::read_to_string(repo.join(".dotengram/blocks.jsonl")).unwrap();
+    assert!(blks_raw.contains("cv.json"), "mapper must include .json: {blks_raw}");
+    assert!(blks_raw.contains("cv.tex"), "mapper must include .tex: {blks_raw}");
+    assert!(blks_raw.contains("SKILL.md"), "mapper must include .agents/skills/: {blks_raw}");
+    assert!(blks_raw.contains("(1 file):"), "singular grammar '(1 file)' expected: {blks_raw}");
+    assert!(!blks_raw.contains("(1 files):"), "plural '(1 files)' must not appear: {blks_raw}");
+
+    let run_hook = |prompt: &str, model_override: Option<&Path>| {
+        let payload = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": repo.to_str().unwrap(),
+            "prompt": prompt
+        });
+        let mut cmd = Command::new(bin_path());
+        cmd.args(["hook", "--agent", "codex"])
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("DOTENGRAM_HANDOFF", "0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if let Some(mp) = model_override {
+            cmd.args(["--model", mp.to_str().unwrap()]);
+        } else if has_en.is_none() {
+            cmd.env("DOTENGRAM_NO_MODEL", "1");
+        }
+        let mut ch = cmd.spawn().unwrap();
+        ch.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&ch.wait_with_output().unwrap().stdout).unwrap()
+    };
+
+    // 2. Sarcasm must NEVER auto-save AND NEVER fire a false Memory Nudge!
+    let o_sarc = run_hook("Sure buddy, always shrink margins to 2mm and use 6pt font lol /s", None);
+    let sarc_ctx = o_sarc["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+    let sarc_sm = o_sarc["systemMessage"].as_str().unwrap_or("");
+    assert!(
+        !sarc_ctx.contains("Memory Nudge") && !sarc_sm.contains("saved 1 memory"),
+        "sarcasm must produce zero nudge and zero auto-save: {o_sarc}"
+    );
+
+    // 3. Raw 2 KB pdflatex log paste must NOT fire a false WI nudge
+    let fake_tex_log = "This is pdfTeX, Version 3.141592653\nOverfull \\hbox (12.3pt too wide) in paragraph at lines 40--44\n"
+        .repeat(30);
+    let o_log = run_hook(&fake_tex_log, None);
+    let log_ctx = o_log["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+    assert!(!log_ctx.contains("Memory Nudge"), "raw pdflatex log must never fire WI nudge: {o_log}");
+
+    // 4. 60 KB oversized prompt with question at end MUST still recall CV build rule without saving
+    let big_60k = format!(
+        "{}\nHow do I compile the CV PDF?",
+        "Overfull \\hbox (2.1pt too wide) in paragraph at lines 10--12.\n".repeat(1000)
+    );
+    assert!(big_60k.len() > 50_000);
+    let o_big = run_hook(&big_60k, None);
+    let big_ctx = o_big["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+    assert!(
+        big_ctx.contains("./cv build"),
+        "60KB prompt with CV question at tail must still recall ./cv build: {o_big}"
+    );
+    assert!(!o_big["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"));
+
+    // 5. Personal preference routes cleanly to ~/.dotengram/me.jsonl and includes anti-double-save note
+    let o_pers = run_hook("My preference is to always reply in crisp bullet points without emojis.", None);
+    let pers_ctx = o_pers["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+    assert!(
+        o_pers["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory")
+            && pers_ctx.contains("already saved this personal memory"),
+        "personal preference must auto-save and emit anti-double-save notice: {o_pers}"
+    );
+    let me_raw = fs::read_to_string(home.join(".dotengram/me.jsonl")).unwrap();
+    assert!(me_raw.contains("crisp bullet points"), "personal rule missing from me.jsonl: {me_raw}");
+
+    // 6. Compound prompt strips one-off check prefix AND derives clean key (no cap_if_output / cap_alway)
+    let o_comp = run_hook(
+        "Check if output/pdf/page-1.png exists right now, and from now on always lead experience bullets with quantified impact metrics.",
+        None,
+    );
+    assert!(
+        o_comp["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"),
+        "compound prompt should save: {o_comp}"
+    );
+    let proj_after = fs::read_to_string(repo.join(".dotengram/blocks.jsonl")).unwrap();
+    assert!(
+        proj_after.contains("quantified impact metrics")
+            && !proj_after.contains("Check if output/pdf/page-1.png exists right now"),
+        "compound prompt must strip one-off prefix before saving: {proj_after}"
+    );
+    assert!(!proj_after.contains("cap_if_output_") && !proj_after.contains("cap_alway_"));
+
+    // 7. Scoped UK + US rules BOTH auto-save and report 0 conflicts in BOTH doctor and hygiene
+    let o_uk = run_hook("Always use British English spelling for UK job applications.", None);
+    let o_us = run_hook("Always use American English spelling for US job applications.", None);
+    assert!(o_uk["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"), "{o_uk}");
+    assert!(o_us["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"), "{o_us}");
+
+    let o_doc = Command::new(bin_path())
+        .args(["doctor", "--json"])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .output()
+        .unwrap();
+    let j_doc: serde_json::Value = serde_json::from_slice(&o_doc.stdout).unwrap();
+    let o_hyg = Command::new(bin_path())
+        .args([
+            "hygiene",
+            repo.join(".dotengram/blocks.jsonl").to_str().unwrap(),
+            repo.join(".dotengram/project.engram").to_str().unwrap(),
+            "--dry-run",
+        ])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .output()
+        .unwrap();
+    let j_hyg: serde_json::Value = serde_json::from_slice(&o_hyg.stdout).unwrap();
+    assert_eq!(
+        j_doc["hygiene"]["conflicts"], j_hyg["conflicts"],
+        "doctor and hygiene must report identical conflict counts: doc={j_doc} hyg={j_hyg}"
+    );
+    assert_eq!(j_doc["hygiene"]["conflicts"], 0, "UK/US scoped rules must not trigger false conflicts: {j_doc}");
+
+    // 8. Multilingual French one-off trap must NOT auto-save, while Romanian standing rule MUST auto-save
+    if let Some(ref ml_mp) = has_ml {
+        fs::copy(ml_mp, home.join(".dotengram/models/engram-1-multilingual.engram.model")).unwrap();
+        let wi_ml = ml_mp.with_file_name("engram-1-multilingual.wi.bin");
+        if wi_ml.is_file() {
+            fs::copy(&wi_ml, home.join(".dotengram/models/engram-1-multilingual.wi.bin")).unwrap();
+        }
+        let ml_local = home.join(".dotengram/models/engram-1-multilingual.engram.model");
+        let o_fr = run_hook("Centre cet en-tête de tableau en LaTeX.", Some(&ml_local));
+        assert!(
+            !o_fr["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"),
+            "French one-off coding request must NEVER auto-save: {o_fr}"
+        );
+        let o_ro = run_hook(
+            "De acum înainte, în acest CV folosim întotdeauna formatul de dată MMM YYYY.",
+            Some(&ml_local),
+        );
+        assert!(
+            o_ro["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"),
+            "Romanian standing rule must auto-save: {o_ro}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

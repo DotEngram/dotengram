@@ -187,6 +187,11 @@ pub fn speech_guard_reason(low: &str, has_explicit_prefix: bool) -> Option<&'sta
         "hypothétiquement",
         "supposons",
         "仮に",
+        "ipotetic",
+        "ce-ar fi dacă",
+        "ce ar fi daca",
+        "să presupunem",
+        "sa presupunem",
     ];
     if HYPOTHETICAL.iter().any(|w| has_word_ci(low, w)) {
         return Some("hypothetical");
@@ -351,10 +356,15 @@ pub fn is_personal_preference(key: &str, text: &str) -> bool {
     const PERS_CUES: &[&str] = &[
         "my preference",
         "i prefer ",
+        "i always prefer ",
         "i like my ",
         "always reply ",
+        "always address me as ",
+        "address me as ",
         "keep replies ",
         "concise markdown",
+        "bullet points",
+        "bullet-point",
         "dark-mode",
         "dark mode",
         "call me ",
@@ -365,15 +375,66 @@ pub fn is_personal_preference(key: &str, text: &str) -> bool {
         "my coding style",
         "format responses",
         "never use emojis",
+        "without emojis",
         "no emojis",
+        "fără emoji",
+        "fara emoji",
         "save this preference",
         "personal preference",
         "scope:personal",
         "respond in ",
         "explain like ",
         "my default theme",
+        "regulă personală:",
+        "regula personala:",
+        "preferința mea",
+        "preferinta mea",
+        "răspunde-mi mereu",
+        "raspunde-mi mereu",
+        "răspunde mereu",
+        "ma préférence",
+        "meine präferenz",
+        "mi preferencia",
     ];
     PERS_CUES.iter().any(|c| low.contains(c))
+}
+
+/// Strip redundant conversational lead-in wrappers ("Remember that ", "Remember: ", etc.)
+/// on auto-captured rules so stored memories read cleanly while preserving temporal/supersede
+/// framing ("From now on...", "Always...", "My preference is...").
+pub fn strip_capture_preamble(text: &str) -> String {
+    let mut s = text.trim();
+    const PREAMBLES: &[&str] = &[
+        "please remember that ",
+        "please remember: ",
+        "remember that ",
+        "remember: ",
+        "note to self: ",
+        "ține minte că ",
+        "tine minte ca ",
+        "nu uita că ",
+        "nu uita ca ",
+    ];
+    let mut changed = true;
+    while changed && !s.is_empty() {
+        changed = false;
+        for &p in PREAMBLES {
+            if starts_with_ci(s, p) && s.len() > p.len() + 10 {
+                s = s[p.len()..].trim_start();
+                changed = true;
+                break;
+            }
+        }
+    }
+    let mut out = s.to_string();
+    if let Some(first) = out.as_bytes().first().copied() {
+        if first.is_ascii_lowercase() {
+            unsafe {
+                out.as_bytes_mut()[0] = first.to_ascii_uppercase();
+            }
+        }
+    }
+    out
 }
 
 pub fn derive_key(text: &str) -> String {
@@ -390,9 +451,45 @@ pub fn derive_key(text: &str) -> String {
         "don't forget:",
         "important:",
         "reminder:",
+        "please remember that ",
+        "remember that ",
+        "remember to ",
         "remember:",
         "policy:",
         "rule:",
+        "regulă personală:",
+        "regula personala:",
+        "regulă:",
+        "regula:",
+        "de acum înainte,",
+        "de acum înainte ",
+        "de acum inainte,",
+        "de acum inainte ",
+        "ține minte că ",
+        "tine minte ca ",
+        "règle:",
+        "regel:",
+        "regla:",
+        "in this repo,",
+        "in this repo ",
+        "in this project,",
+        "in this project ",
+        "in this codebase,",
+        "in this codebase ",
+        "in this cv,",
+        "in this cv ",
+        "for this cv,",
+        "for this cv ",
+        "for this repo,",
+        "for this repo ",
+        "în acest cv,",
+        "în acest cv ",
+        "in acest cv,",
+        "in acest cv ",
+        "we always ",
+        "we never ",
+        "always ",
+        "never ",
         "actually,",
         "actually ",
         "no, never ",
@@ -472,7 +569,16 @@ pub fn derive_key(text: &str) -> String {
         }
     }
     let h4 = (h & 0xFFFF) as u32;
-    let subj = extract_subject_tokens(body);
+    const KEY_FILLERS: &[&str] = &[
+        "in", "we", "if", "to", "of", "at", "by", "as", "is", "it", "be", "do", "so", "an",
+        "my", "our", "you", "your", "they", "here", "there", "that", "this", "cv", "project",
+        "codebase", "workspace", "repository", "alway", "acest", "aceasta", "regul", "mereu",
+        "totdeauna", "folosim", "punem", "pentru", "din", "care", "este", "sunt", "cet", "cette",
+    ];
+    let subj: Vec<String> = extract_subject_tokens(body)
+        .into_iter()
+        .filter(|t| t.len() >= 3 && !KEY_FILLERS.contains(&t.as_str()))
+        .collect();
     if subj.len() >= 2 {
         let s0 = &subj[0][..subj[0].len().min(22)];
         let s1 = &subj[1][..subj[1].len().min(22)];
@@ -624,6 +730,9 @@ pub fn evaluate_sanitized_ex(clean_msg: &str, neural_confirmed: bool) -> Capture
         "always prefer ",
         "always pin ",
         "always apply ",
+        "always lead ",
+        "always put ",
+        "always address me as ",
         "must always ",
         "must never ",
         "please always ",
@@ -633,6 +742,7 @@ pub fn evaluate_sanitized_ex(clean_msg: &str, neural_confirmed: bool) -> Capture
         "make sure we always ",
         "my preference is ",
         "i prefer ",
+        "i always prefer ",
         "our standard is ",
         "our policy is ",
         "save this ",
@@ -652,6 +762,23 @@ pub fn evaluate_sanitized_ex(clean_msg: &str, neural_confirmed: bool) -> Capture
         "valid until 202",
         "do not forget:",
         "don't forget:",
+        "de acum înainte",
+        "de acum inainte",
+        "ține minte că",
+        "tine minte ca",
+        "regulă:",
+        "regula:",
+        "regulă personală:",
+        "regula personala:",
+        "preferința mea",
+        "preferinta mea",
+        "règle:",
+        "désormais",
+        "ab sofort",
+        "regel:",
+        "a partir de ahora",
+        "regla:",
+        "recuerda que ",
     ];
 
     let mut hit_cue = STRONG_CUES.iter().copied().find(|&c| low.contains(c));

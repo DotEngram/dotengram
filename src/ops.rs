@@ -114,10 +114,19 @@ fn discover_repo_modules(repo_dir: &Path) -> Vec<(String, String, Vec<String>)> 
             let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if name.starts_with('.')
+            if (name.starts_with('.') && name != ".agents")
                 || matches!(
                     name,
-                    "target" | "node_modules" | "dist" | "build" | "__pycache__" | ".git" | "venv"
+                    "target"
+                        | "node_modules"
+                        | "dist"
+                        | "build"
+                        | "__pycache__"
+                        | ".git"
+                        | ".dotengram"
+                        | "venv"
+                        | ".venv"
+                        | "revisions"
                 )
             {
                 continue;
@@ -126,10 +135,51 @@ fn discover_repo_modules(repo_dir: &Path) -> Vec<(String, String, Vec<String>)> 
                 walk(base, &p, depth + 1, out);
             } else if ft.is_file() {
                 let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
-                if matches!(
+                let is_known_ext = matches!(
                     ext,
-                    "rs" | "c" | "h" | "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "java" | "md" | "toml" | "yaml" | "yml" | "sh"
-                ) {
+                    "rs" | "c"
+                        | "h"
+                        | "py"
+                        | "ts"
+                        | "tsx"
+                        | "js"
+                        | "jsx"
+                        | "go"
+                        | "java"
+                        | "md"
+                        | "toml"
+                        | "yaml"
+                        | "yml"
+                        | "sh"
+                        | "tex"
+                        | "cls"
+                        | "sty"
+                        | "bib"
+                        | "json"
+                        | "sql"
+                        | "rb"
+                        | "php"
+                        | "swift"
+                        | "kt"
+                ) && !matches!(name, "package-lock.json" | "pnpm-lock.yaml" | "Cargo.lock");
+                let is_exec_script = ext.is_empty() && {
+                    if matches!(name, "Makefile" | "Dockerfile" | "Justfile" | "Procfile") {
+                        true
+                    } else {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            fs::metadata(&p)
+                                .map(|m| m.len() <= 262_144 && (m.permissions().mode() & 0o111) != 0)
+                                .unwrap_or(false)
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            false
+                        }
+                    }
+                };
+                if is_known_ext || is_exec_script {
                     let rel = cur
                         .strip_prefix(base)
                         .ok()
@@ -391,8 +441,7 @@ pub fn import_markdown_or_text_file(
         return (out, rejected);
     }
 
-    let mut emit_block = |body_raw: &str, heading: &str| {
-        let body = body_raw.trim();
+    let mut emit_one = |body: &str, heading: &str| {
         if body.len() < 12 {
             return;
         }
@@ -440,6 +489,68 @@ pub fn import_markdown_or_text_file(
             version: 1,
             ..Default::default()
         });
+    };
+
+    let mut emit_block = |body_raw: &str, heading: &str| {
+        let body = body_raw.trim();
+        if body.len() < 12 {
+            return;
+        }
+        // Split overly dense multi-sentence mega-paragraphs (> 420 chars, not table rows)
+        // cleanly on sentence boundaries (~300–360 chars each) so distinct sub-rules get
+        // sharper embeddings without ever splitting normal paragraphs or mid-sentence text.
+        if body.len() > 420 && !body.contains(" | ") {
+            let mut sents: Vec<&str> = Vec::new();
+            let mut start = 0usize;
+            let bytes = body.as_bytes();
+            let mut i = 0usize;
+            while i + 1 < bytes.len() {
+                if matches!(bytes[i], b'.' | b'!' | b'?') && bytes[i + 1] == b' ' {
+                    let next_non_ws = body[i + 1..].trim_start();
+                    if next_non_ws
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_uppercase() || c == '`' || c == '"' || c == '\u{201C}')
+                    {
+                        let piece = body[start..=i].trim();
+                        if !piece.is_empty() {
+                            sents.push(piece);
+                        }
+                        start = i + 2;
+                        while start < bytes.len() && bytes[start] == b' ' {
+                            start += 1;
+                        }
+                        i = start;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            if start < body.len() {
+                let tail = body[start..].trim();
+                if !tail.is_empty() {
+                    sents.push(tail);
+                }
+            }
+            if sents.len() >= 2 {
+                let mut cur = String::new();
+                for s in sents {
+                    if !cur.is_empty() && cur.len() + s.len() + 1 > 340 {
+                        emit_one(&cur, heading);
+                        cur.clear();
+                    }
+                    if !cur.is_empty() {
+                        cur.push(' ');
+                    }
+                    cur.push_str(s);
+                }
+                if !cur.is_empty() {
+                    emit_one(&cur, heading);
+                }
+                return;
+            }
+        }
+        emit_one(body, heading);
     };
 
     // HTML format handling (tag-stripped per physical line)
@@ -819,9 +930,10 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool, trust_existing
         let mkey = format!("map_mod_{}", slug);
         let preview: Vec<&str> = files.iter().take(12).map(|s| s.as_str()).collect();
         let mtxt = format!(
-            "Module `{}` ({} files): {}",
+            "Module `{}` ({} {}): {}",
             rel_dir,
             files.len(),
+            if files.len() == 1 { "file" } else { "files" },
             preview.join(", ")
         );
         let (sr, clean_t) = sanitize_text(&mtxt);
@@ -1006,9 +1118,10 @@ pub fn cmd_map(
         let mkey = format!("map_mod_{}", slug);
         let preview: Vec<&str> = files.iter().take(12).map(|s| s.as_str()).collect();
         let mtxt = format!(
-            "Module `{}` ({} files): {}",
+            "Module `{}` ({} {}): {}",
             rel_dir,
             files.len(),
+            if files.len() == 1 { "file" } else { "files" },
             preview.join(", ")
         );
         let (sr, clean_t) = sanitize_text(&mtxt);
@@ -2027,6 +2140,9 @@ pub fn cmd_hygiene(
         }
     }
 
+    let conflict_pairs = crate::supersede::detect_active_conflicts(&blks);
+    let conflict_cnt = conflict_pairs.len();
+
     println!(
         "{}",
         serde_json::json!({
@@ -2035,6 +2151,8 @@ pub fn cmd_hygiene(
             "auto_applied": auto_apply && !dry_run,
             "duplicates": dups,
             "dead_refs": dead_refs,
+            "conflicts": conflict_cnt,
+            "conflict_pairs": conflict_pairs,
             "cold_archived": archived_cnt,
             "immune_protected": immune_saved,
             "wall_ms": now_ms() - t0,

@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use crate::audit::audit_auto_log;
-use crate::capture::{detect_prose_cues, evaluate_ex, is_personal_preference};
+use crate::capture::{
+    detect_prose_cues, evaluate_ex, is_personal_preference, strip_capture_preamble,
+};
 use crate::cartridge::{
     compile_jsonl_preserving_model, load_jsonl_blocks, save_jsonl_blocks, Cartridge, JsonlBlock,
 };
@@ -31,8 +33,9 @@ use crate::supersede::{
 };
 use crate::temporal::QueryFilter;
 use crate::wi::{
-    compound_context_veto, ends_with_qmark, evaluate_compound_wi, write_intent_eval,
-    WriteIntentHead, WriteIntentResult, WI_BAND_CLEAR, WI_DIM, WI_NUDGE_TEXT,
+    compound_context_veto, ends_with_qmark, evaluate_compound_wi, is_log_or_code_prompt,
+    strip_oneoff_prefix_lexical, write_intent_eval, WriteIntentHead, WriteIntentResult,
+    WI_BAND_CLEAR, WI_DIM, WI_NUDGE_TEXT,
 };
 
 const MAX_HOOK_STDIN_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB unbounded-safe ceiling
@@ -258,6 +261,31 @@ struct CaptureSaveOutcome {
     preview_text: String,
     version: i32,
     superseded: i32,
+    routed_personal: bool,
+    retired_keys: Vec<String>,
+}
+
+fn build_oversized_retrieval_excerpt(s: &str) -> String {
+    const HEAD_B: usize = 4096;
+    const MID_B: usize = 2048;
+    const TAIL_B: usize = 4096;
+    let n = s.len();
+    if n <= HEAD_B + MID_B + TAIL_B + 64 {
+        return s.to_string();
+    }
+    let h_end = s.floor_char_boundary(HEAD_B);
+    let mid_start = s.ceil_char_boundary((n / 2).saturating_sub(MID_B / 2));
+    let mid_end = s.floor_char_boundary((mid_start + MID_B).min(n));
+    let t_start = s.ceil_char_boundary(n.saturating_sub(TAIL_B));
+    let mut out = String::with_capacity(HEAD_B + MID_B + TAIL_B + 8);
+    out.push_str(&s[..h_end]);
+    out.push_str("\n\n");
+    if mid_end > mid_start && mid_start >= h_end && mid_end <= t_start {
+        out.push_str(&s[mid_start..mid_end]);
+        out.push_str("\n\n");
+    }
+    out.push_str(&s[t_start..]);
+    out
 }
 
 fn hook_capture_save_inproc(
@@ -286,23 +314,24 @@ fn hook_capture_save_inproc(
     }
 
     let cues = detect_prose_cues(&dec.clean_text);
-    let (target_jsonl, target_cart) =
-        if is_personal_preference(&dec.derived_key, &dec.clean_text) {
-            if let Some((mj, mc)) = resolve_personal_me() {
-                (mj, mc)
-            } else {
-                (jsonl_path.to_path_buf(), cart_path.to_path_buf())
-            }
+    let routed_personal = is_personal_preference(&dec.derived_key, &dec.clean_text);
+    let (target_jsonl, target_cart) = if routed_personal {
+        if let Some((mj, mc)) = resolve_personal_me() {
+            (mj, mc)
         } else {
             (jsonl_path.to_path_buf(), cart_path.to_path_buf())
-        };
+        }
+    } else {
+        (jsonl_path.to_path_buf(), cart_path.to_path_buf())
+    };
 
+    let clean_rule_text = strip_capture_preamble(&dec.clean_text);
     let mut existing = load_jsonl_blocks(&target_jsonl);
     for b in &existing {
         if !b.alive {
             continue;
         }
-        let br = sanitize_bundle(&[b.text.as_str(), dec.clean_text.as_str()]);
+        let br = sanitize_bundle(&[b.text.as_str(), clean_rule_text.as_str()]);
         if br.blocked {
             audit_auto_log(
                 &target_jsonl,
@@ -317,6 +346,7 @@ fn hook_capture_save_inproc(
     let mut next_ver = 1i32;
     let mut superseded_cnt = 0i32;
     let mut retired_undo: Vec<crate::undo::UndoRetired> = Vec::new();
+    let mut retired_keys: Vec<String> = Vec::new();
     for b in &mut existing {
         if !b.alive {
             continue;
@@ -328,7 +358,7 @@ fn hook_capture_save_inproc(
             b.valid_from_epoch,
             b.valid_until_epoch,
             &dec.derived_key,
-            &dec.clean_text,
+            &clean_rule_text,
             &cues.scope_tags,
             cues.valid_from_epoch,
             cues.valid_until_epoch,
@@ -338,6 +368,7 @@ fn hook_capture_save_inproc(
                 version: b.version,
                 preview: crate::undo::make_preview(&b.text),
             });
+            retired_keys.push(b.key.clone());
             b.alive = false;
             if b.version + 1 > next_ver {
                 next_ver = b.version + 1;
@@ -354,7 +385,7 @@ fn hook_capture_save_inproc(
         }
         key.truncate(e);
     }
-    let mut text = dec.clean_text.clone();
+    let mut text = clean_rule_text;
     if text.len() > 2040 {
         let mut e = 2040;
         while e > 0 && !text.is_char_boundary(e) {
@@ -401,6 +432,8 @@ fn hook_capture_save_inproc(
     out.preview_text = format_preview_line(&text, 512);
     out.version = next_ver;
     out.superseded = superseded_cnt;
+    out.routed_personal = routed_personal;
+    out.retired_keys = retired_keys;
     out
 }
 
@@ -564,13 +597,24 @@ pub fn cmd_hook_ex(
     };
 
     let clean_prompt = extract_clean_prompt(raw_prompt);
-    let plen = clean_prompt.len();
-    if !(2..MAX_PROMPT_BYTES).contains(&plen) {
+    let original_plen = clean_prompt.len();
+    if !(2..=2 * 1024 * 1024).contains(&original_plen) {
         println!("{{}}");
         return 0;
     }
+    // For oversized prompts (>= MAX_PROMPT_BYTES, e.g. 50 KB–500 KB pasted logs), slice a bounded
+    // head + middle + tail retrieval view so the user's question is still recalled in ~10 ms
+    // while write-intent / auto-save stays strictly disabled.
+    let retrieval_prompt_owned;
+    let retrieval_prompt: &str = if original_plen >= MAX_PROMPT_BYTES {
+        retrieval_prompt_owned = build_oversized_retrieval_excerpt(&clean_prompt);
+        &retrieval_prompt_owned
+    } else {
+        &clean_prompt
+    };
+    let plen = retrieval_prompt.len();
 
-    let (sr, san) = sanitize_text(&clean_prompt);
+    let (sr, san) = sanitize_text(retrieval_prompt);
     if sr.blocked {
         println!("{{}}");
         return 0;
@@ -762,11 +806,14 @@ pub fn cmd_hook_ex(
     let search_model_path = alt_model_path.as_deref().or(model_path.as_deref());
 
     // 3-Band Neural Write-Intent using already-loaded model + sibling `.wi.bin`
-    // + Guarded compound-prompt span extraction (0 extra encodes on normal turns, <= 4 max)
+    // + Guarded compound-prompt span extraction (0 extra encodes on normal turns, <= 4 max).
+    // Strictly skip Write-Intent on oversized prompts (>1,200 B) or raw multi-line logs/code pastes
+    // so short retrieval windows inside a pasted log never trigger false nudges.
     let mut wir = WriteIntentResult::default();
     let mut save_candidate_text: Option<String> = None;
     let mut save_from_compound = false;
-    if plen >= 3 && !br.blocked {
+    let wi_eligible = original_plen <= 1200 && !is_log_or_code_prompt(&san);
+    if plen >= 3 && !br.blocked && wi_eligible {
         let wi_bm = if hres.has_qvec {
             search_bm
         } else {
@@ -833,6 +880,12 @@ pub fn cmd_hook_ex(
                 }
             }
         }
+        if save_candidate_text.is_none() && wir.score >= 0.80 && original_plen <= 600 {
+            if let Some(stripped) = strip_oneoff_prefix_lexical(&clean_prompt) {
+                save_candidate_text = Some(stripped);
+                save_from_compound = true;
+            }
+        }
     }
     drop(alt_bm);
     drop(hook_bm);
@@ -841,7 +894,7 @@ pub fn cmd_hook_ex(
     let auto_save_on = auto_save_enabled();
     let mut cap_out = CaptureSaveOutcome::default();
     let mut cap_vetoed = false;
-    if wir.score >= 0.80 && auto_save_on && plen <= 600 {
+    if wir.score >= 0.80 && auto_save_on && wi_eligible && original_plen <= 600 {
         let whole_prompt_safe = !save_from_compound || !compound_context_veto(&clean_prompt);
         if whole_prompt_safe {
             let text_to_save = save_candidate_text
@@ -863,6 +916,9 @@ pub fn cmd_hook_ex(
         }
         if !cap_out.saved {
             cap_vetoed = true;
+        } else if !cap_out.retired_keys.is_empty() {
+            // Do not inject rules that were just superseded on this exact turn.
+            merged_hits.retain(|h| !cap_out.retired_keys.iter().any(|rk| rk == &h.sym));
         }
     }
     let has_nudge = !cap_out.saved && !cap_vetoed && (wir.nudge > 0 || wir.score >= 0.45);
@@ -963,6 +1019,25 @@ pub fn cmd_hook_ex(
             }
             ctx.push_str(&hit.text);
         }
+    }
+    if cap_out.saved {
+        if !ctx.is_empty() {
+            ctx.push('\n');
+        }
+        let target_lbl = if cap_out.routed_personal {
+            "personal"
+        } else {
+            "project"
+        };
+        let verb = if cap_out.superseded > 0 {
+            "updated"
+        } else {
+            "saved"
+        };
+        ctx.push_str(&format!(
+            "[DotEngram: already {} this {} memory as '{}' (v{}) — do not call dotengram_remember again unless intentionally editing it.]",
+            verb, target_lbl, cap_out.key, cap_out.version
+        ));
     }
     if has_nudge {
         if !ctx.is_empty() {

@@ -792,7 +792,10 @@ fn wire_selected_tools(
 
     if sel.opencode {
         match write_opencode_plugin(home) {
-            Ok(dir) => results.push(("OpenCode", format!("connected ({}/)", dir.display()))),
+            Ok(path) => {
+                let suffix = if path.is_dir() { "/" } else { "" };
+                results.push(("OpenCode", format!("connected ({}{})", path.display(), suffix)));
+            }
             Err(e) => results.push(("OpenCode", format!("skipped ({e})"))),
         }
     }

@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use crate::audit::{audit_verify_file, ed25519_read_hex_file, ed25519_verify};
 use crate::cartridge::{load_jsonl_blocks, Cartridge};
-use crate::contradict::contradict_score_pair;
 use crate::hygiene::{
     build_dup_sig, dup_similarity, has_dead_code_ref, USAGE_HDR_BYTES, USAGE_MAGIC,
 };
@@ -346,7 +345,6 @@ pub fn cmd_doctor(
     let mut hyg_active = 0usize;
     let mut hyg_dups = 0usize;
     let mut hyg_dead = 0usize;
-    let mut hyg_conf = 0usize;
     if lim > 0 {
         let mut dsigs = Vec::with_capacity(lim);
         for b in &blks[..lim] {
@@ -384,38 +382,31 @@ pub fn cmd_doctor(
             if has_dead_code_ref(repo_dir, &blks[i].text).is_some() {
                 hyg_dead += 1;
             }
-            if blks[i].scope_tags.contains("conflict_check")
-                || blks[i].text.contains("conflict]")
-                || blks[i].text.contains("[CONFLICT_CHECK]")
-            {
-                hyg_conf += 1;
-            } else if lim <= 256 {
-                for j in i + 1..lim {
-                    if !blks[j].alive || ddrop[j] {
-                        continue;
-                    }
-                    let (cs, _) = contradict_score_pair(
-                        &blks[i].key,
-                        &blks[i].text,
-                        &blks[j].key,
-                        &blks[j].text,
-                        0.0,
-                    );
-                    if cs >= 0.55 {
-                        hyg_conf += 1;
-                        break;
-                    }
-                }
-            }
         }
     }
+    let conflict_pairs = crate::supersede::detect_active_conflicts(&blks);
+    let hyg_conf = conflict_pairs.len();
     if hyg_dups > 0 || hyg_dead > 0 || hyg_conf > 0 {
         warnings += 1;
-        rems.push(format!(
-            "Run dotengram hygiene {} {} --auto to clean duplicates/conflicts",
-            shell_quote(&eff_jpath),
-            shell_quote(cpath)
-        ));
+        if !conflict_pairs.is_empty() {
+            let preview: Vec<String> = conflict_pairs
+                .iter()
+                .take(4)
+                .map(|(a, b)| format!("{} <-> {}", a, b))
+                .collect();
+            rems.push(format!(
+                "Conflicting rules ({}): review with dotengram list / dotengram forget or run dotengram hygiene {} {} --auto",
+                preview.join(", "),
+                shell_quote(&eff_jpath),
+                shell_quote(cpath)
+            ));
+        } else {
+            rems.push(format!(
+                "Run dotengram hygiene {} {} --auto to clean duplicates/dead refs",
+                shell_quote(&eff_jpath),
+                shell_quote(cpath)
+            ));
+        }
     }
 
     // 7. Model header check
@@ -570,7 +561,8 @@ pub fn cmd_doctor(
             "orphans": { "count": orphan_cnt, "first": first_orphan },
             "hygiene": {
                 "active": hyg_active, "duplicates": hyg_dups,
-                "dead_refs": hyg_dead, "conflicts": hyg_conf
+                "dead_refs": hyg_dead, "conflicts": hyg_conf,
+                "conflict_pairs": conflict_pairs
             },
             "model": {
                 "checked": model_checked, "valid": model_valid, "format": model_fmt,

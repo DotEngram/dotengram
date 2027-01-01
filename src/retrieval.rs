@@ -1296,11 +1296,29 @@ pub fn cart_egb_hybrid_search_ex(
                 };
                 let tiny_lex_c_floor = if is_egb2 { 0.520 } else { 0.415 };
                 let tiny_lex_ok = top_cid[0]
-                    || (top_ehcnt >= 2 && top_cov[0] >= 0.20)
+                    || (top_ehcnt >= 2 && top_cov[0] >= 0.15)
                     || (top_ehcnt >= 1 && top_cov[0] >= 0.25 && (has_qmark || top_melen > 5))
                     || (top_ehcnt >= 1 && top_melen >= 3 && c0 >= tiny_lex_c_floor);
-                if (!tiny_lex_ok && c0 < tiny_c_floor)
-                    || (c0 < abs_c0_floor && !top_cid[0] && top_ehcnt < 2)
+                // Small project cartridges (8..31 slots) have enough slots for background
+                // statistics (`mu`, `sd`, `z0`), allowing clear semantic paraphrase hits
+                // cleanly separated from off-topic noise (`c0 <= 0.324`, `exc0 <= 0.106`).
+                let tiny_neural_outlier = !is_egb2
+                    && !is_long_haystack
+                    && n_elig >= 8
+                    && c0 >= 0.365
+                    && exc0 >= 0.125
+                    && z0 >= 2.25;
+                let tiny_lex_q_hit = !is_egb2
+                    && !is_long_haystack
+                    && n_elig >= 8
+                    && has_qmark
+                    && top_ehcnt >= 1
+                    && top_melen >= 5
+                    && c0 >= 0.305
+                    && exc0 >= 0.095
+                    && z0 >= 1.80;
+                if (!tiny_lex_ok && !tiny_neural_outlier && !tiny_lex_q_hit && c0 < tiny_c_floor)
+                    || (c0 < abs_c0_floor && !top_cid[0] && top_ehcnt < 2 && !tiny_lex_q_hit)
                 {
                     abstain = true;
                 }
