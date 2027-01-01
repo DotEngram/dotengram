@@ -160,7 +160,7 @@ function enrichPrompt(prompt, cwd) {
     }
   }
   if (!savedKey && (wiNudge || wiScore >= 0.45)) {
-    nudgeText = `The user may have stated a persistent decision or preference (confidence ${wiScore.toFixed(2)}). If it should be remembered across threads, clean up any typos/context and save it via engram_remember.`;
+    nudgeText = `The user may have stated a persistent decision or preference (score ${wiScore.toFixed(2)}). Ask the user for confirmation before saving it via engram_remember.`;
   }
 
   if (blocks.length === 0 && !savedKey && !nudgeText) {

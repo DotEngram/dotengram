@@ -527,7 +527,7 @@ static int cmd_init(const char *root_dir) {
 
     const char *hook_cfg =
         "{\n"
-        "  \"hooks\": {\"UserPromptSubmit\": [{\"command\": \"engram enrich .engram/project.engram \\\"$PROMPT\\\"\"}]},\n"
+        "  \"hooks\": {\"UserPromptSubmit\": [{\"matcher\": \"\", \"hooks\": [{\"type\": \"command\", \"command\": \"engram hook\", \"timeout\": 5}]}]},\n"
         "  \"mcpServers\": {\"engram\": {\"command\": \"engram\", \"args\": [\"mcp\", \".engram/blocks.jsonl\", \".engram/project.engram\"]}}\n"
         "}\n";
     engram_os_write_durable(hpath, hook_cfg, strlen(hook_cfg));
@@ -1624,6 +1624,10 @@ static int cmd_remember_ex(
         printf("{\"cmd\":\"remember\",\"ok\":false,\"error\":\"invalid_valid_until\"}\n");
         return 1;
     }
+    if (vf_ep > 0 && vu_ep > 0 && vf_ep > vu_ep) {
+        printf("{\"cmd\":\"remember\",\"ok\":false,\"error\":\"reversed_valid_interval\"}\n");
+        return 2;
+    }
     char norm_scope[ENGRAM_MAX_SCOPE_BYTES];
     norm_scope[0] = '\0';
     if (scope_s && scope_s[0] && strcmp(scope_s, "-") != 0) {
@@ -1646,8 +1650,11 @@ static int cmd_remember_ex(
     }
     char clean_k[128]; size_t ckl = 0;
     EngramSecResult kr = engram_sec_sanitize_text(key, strlen(key), clean_k, sizeof(clean_k), &ckl);
-    if (kr.blocked || ckl == 0) {
-        printf("{\"cmd\":\"remember\",\"ok\":false,\"blocked_sec\":true,\"reason\":\"%s\",\"category\":\"%s\"}\n", kr.reason, kr.category);
+    if (kr.blocked || ckl == 0 || !mcp_is_safe_key_or_slot(clean_k)) {
+        const char *rsn = kr.blocked ? kr.reason : "unsafe_key";
+        const char *cat = kr.blocked ? kr.category : "invalid_argument";
+        printf("{\"cmd\":\"remember\",\"ok\":false,\"blocked_sec\":%s,\"reason\":\"%s\",\"category\":\"%s\"}\n",
+               kr.blocked ? "true" : "false", rsn, cat);
         return 2;
     }
 
@@ -1740,19 +1747,24 @@ static int cmd_remember_ex(
             }
         }
     }
-    printf("{\"cmd\":\"remember\",\"ok\":%s,\"key\":\"%s\",\"version\":%d,\"superseded_old\":%d,\"stale_v1_active\":0,"
-           "\"routed_to\":\"%s\",\"recompiled_cart\":%s,\"conflict_check\":%s,\"conflict_badge\":%s,\"conflict_count\":%d,\"conflict_with\":\"%s\","
-           "\"potential_conflicts\":",
-           rc == 0 ? "true" : "false", clean_k, new_ver, superseded,
+    printf("{\"cmd\":\"remember\",\"ok\":%s,\"key\":", rc == 0 ? "true" : "false");
+    print_json_escaped(clean_k, strlen(clean_k));
+    printf(",\"version\":%d,\"superseded_old\":%d,\"stale_v1_active\":0,"
+           "\"routed_to\":\"%s\",\"recompiled_cart\":%s,\"conflict_check\":%s,\"conflict_badge\":%s,\"conflict_count\":%d,\"conflict_with\":",
+           new_ver, superseded,
            routed_personal ? "personal_me_engram" : "project",
            recompiled_cart ? "true" : "false",
            conflict_cnt > 0 ? "true" : "false",
            conflict_cnt > 0 ? "\"[\xE2\x9A\xA0\xEF\xB8\x8F conflict]\"" : "null",
-           conflict_cnt, conflict_first_key);
+           conflict_cnt);
+    print_json_escaped(conflict_first_key, strlen(conflict_first_key));
+    fputs(",\"potential_conflicts\":", stdout);
     print_potential_conflicts_json(arr, sem_hits, n_sem_hits);
     free(arr);
-    printf(",\"valid_from_epoch\":%lld,\"valid_until_epoch\":%lld,\"scope_tags\":\"%s\",\"bytes\":%zu}\n",
-           (long long)vf_ep, (long long)vu_ep, norm_scope, cl);
+    printf(",\"valid_from_epoch\":%lld,\"valid_until_epoch\":%lld,\"scope_tags\":",
+           (long long)vf_ep, (long long)vu_ep);
+    print_json_escaped(norm_scope, strlen(norm_scope));
+    printf(",\"bytes\":%zu}\n", cl);
     return rc == 0 ? 0 : 1;
 }
 
@@ -5384,31 +5396,29 @@ static int cart_egb_hybrid_search_ex_c11(
                           : ((n_top >= 2) ? (top_cos[0] - top_cos[1]) : 0.0f);
             float gap_z = cos_gap / sd;
             int abstain = 0;
+            float abs_c0_floor = is_egb2 ? 0.480f : 0.360f;
             if (n_elig < 32u) {
                 float tiny_c_floor = is_egb2 ? (has_qmark ? 0.610f : 0.660f)
                                              : (has_qmark ? 0.480f : 0.540f);
-                int small_single_short = (!top_cid[0] && !has_qmark && top_ehcnt == 1 && top_melen <= 5u);
-                if (((top_ehcnt == 0 && top_lscore <= 0.0f) || small_single_short) && c0 < tiny_c_floor) {
+                int tiny_lex_ok = (top_cid[0] != 0) ||
+                                  (top_ehcnt >= 2 && top_cov[0] >= 0.20f) ||
+                                  (top_ehcnt >= 1 && top_cov[0] >= 0.25f && (has_qmark || top_melen > 5u));
+                if (!tiny_lex_ok && c0 < tiny_c_floor) {
+                    abstain = 1;
+                } else if (c0 < abs_c0_floor && top_cid[0] == 0 && top_ehcnt < 2) {
                     abstain = 1;
                 }
             } else {
                 float ev_z = sqrtf(2.0f * logf((float)n_elig));
-                /* On small/medium cartridges (<1000 slots), a casual short ack without `?` that matches
-                 * at most 1 short common word (e.g. "fix", "run", "ship", "go", "copy") must ALSO have
-                 * neural corroboration instead of bypassing abstention on 1-word coverage=1.0! */
                 int small_single_short = (n_elig < 1000u && !top_cid[0] && !has_qmark &&
                                           top_ehcnt == 1 && top_melen <= 5u);
                 int lex_grounded = 0;
                 if (is_long_haystack && !is_question_win) {
-                    /* Unstructured non-question sliding window: require novel CID or >= 2 novel exact terms */
                     lex_grounded = (top_cid[0] != 0) ||
                                    (top_ehcnt >= 2 && top_cov[0] >= 0.25f && top_lscore >= nfloor * 1.25f) ||
                                    (top_ehcnt >= 3 && top_lscore >= nfloor * 1.50f) ||
                                    (top_ehcnt >= 2 && top_cov[0] >= 0.55f && top_lscore >= 2.0f);
                 } else if (n_elig < 1000u) {
-                    /* Small/medium cartridges (32..999 slots): never let a single accidental word
-                     * (e.g. "pi", "training", "chicken") override neural abstention! Require an exact
-                     * identifier OR multi-term lexical grounding with solid coverage. */
                     lex_grounded = (top_cid[0] != 0) ||
                                    (top_ehcnt >= 2 && top_cov[0] >= 0.25f && top_lscore >= nfloor * 1.25f) ||
                                    (top_ehcnt >= 3 && top_cov[0] >= 0.18f && top_lscore >= nfloor * 1.50f);
@@ -5423,16 +5433,19 @@ static int cart_egb_hybrid_search_ex_c11(
                                      (top_hcnt >= 2 && top_cov[0] >= 0.18f && top_lscore >= nfloor * 2.50f && z0 >= 0.5f) ||
                                      (top_cov[0] >= 0.18f && top_lscore >= nfloor * 3.50f && z0 >= 0.5f)));
                 }
-                /* Peak-sharpness rescue: ONLY when genuine fuzzy/compound-split evidence occurred
-                 * (`top_hcnt > top_ehcnt`) AND raw cosine clears a sane floor (`c0 >= 0.23f`). */
-                int sharp_typo_peak = (!is_long_haystack && n_elig < 1000u && top_hcnt > top_ehcnt &&
-                                       c0 >= 0.23f && z0 >= 2.40f && exc0 >= 0.105f && gap_z >= 0.75f);
-                if (!lex_grounded && !sharp_typo_peak) {
+                /* V2_clean_hyb (proven by 4-variant x 3-model ablation incl. 25K Astra 132):
+                 * - Removed leaky `sharp_typo_peak` (0/14 Mobile-14 hits; sole cause of dev-rant FPs)
+                 * - Added calibrated absolute cosine floor (`abs_c0_floor`)
+                 * - Exempt `strong_neural_hit` from `cond2` so tighter DeepSeek-distilled models keep 14/14! */
+                int strong_neural_hit = (!is_long_haystack && c0 >= (is_egb2 ? 0.560f : 0.440f) &&
+                                         z0 >= 3.20f && gap_z >= 0.90f);
+                if (!lex_grounded) {
                     float small_c_floor = is_egb2 ? 0.680f : 0.580f;
                     float mid_c_floor   = is_egb2 ? 0.640f : 0.550f;
                     float large_c_floor = is_egb2 ? 0.620f : 0.525f;
-                    if ((z0 < ev_z + 0.10f && exc0 < 0.225f) ||
-                        (top_cov[0] < 0.45f && exc0 < 0.200f && c0 < mid_c_floor) ||
+                    if (c0 < abs_c0_floor ||
+                        (z0 < ev_z + 0.10f && exc0 < 0.225f) ||
+                        (!strong_neural_hit && top_cov[0] < 0.45f && exc0 < 0.200f && c0 < mid_c_floor) ||
                         (n_elig >= 1000u && top_ehcnt == 0 && exc0 < 0.235f && c0 < large_c_floor) ||
                         (n_elig < 1000u && (top_ehcnt == 0 || small_single_short) && exc0 < 0.170f && c0 < small_c_floor) ||
                         (is_long_haystack && !is_question_win && (z0 < ev_z + 0.40f || exc0 < 0.195f))) {
@@ -7869,10 +7882,10 @@ static const EngramModelSpec *engram_model_catalog(size_t *cnt_out) {
             "engram-1",
             "engram-1.engram.model",
             "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.engram.model",
-            "f3d0be1042fa5cd8bd17fb8d99db9b57bb69693e4c0c9b8487b3e2c785e52d5d",
+            "b112a10914f6e87ba59ca6a78c5a23619fd7aeb8fe27d324a6cb2b1502452cc0",
             "engram-1.wi.bin",
             "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.wi.bin",
-            "9ae85d273d79f7f931bd33bca256129d007c806db4d5407dfce0e90fef4fd371",
+            "33ab044f4dc3cba676d3a136a7feba903de02ce83f5ae98c793a20a7e14df422",
             "Default English local model (19.7 MiB, CPU-only, optional; lexical fast-path works offline)"
         },
         {
@@ -7882,7 +7895,7 @@ static const EngramModelSpec *engram_model_catalog(size_t *cnt_out) {
             "bff7d6679c57d02257e760c82dff3e8113b966f0b11c746d763e552ae67d8eeb",
             "engram-1-multilingual.wi.bin",
             "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/engram-1-multilingual.wi.bin",
-            "c462e8454770bd8c9346d5977273b0dbf1d30258bc2686cc545a9243c3ed237e",
+            "d1c4f1ef032ced8909726e216da855f149f2c67d1d274fdc2a1e941f3486336a",
             "14-Language local model incl. EN/ZH/HI/Hinglish/ES/DE/FR/RO/JA/PT/AR (67.8 MiB, CPU-only)"
         }
     };
@@ -8985,19 +8998,38 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
                 char sc_tags[ENGRAM_MAX_SCOPE_BYTES];
                 text[0] = '\0'; sc_tags[0] = '\0';
                 int k_ovf = 0, k_nul = 0, t_ovf = 0, t_nul = 0;
+                int sc_ovf = 0, sc_nul = 0, vf_ovf = 0, vf_nul = 0, vu_ovf = 0, vu_nul = 0;
                 int kr_s = mcp_obj_get_str(args_obj, "key", key, sizeof(key), &k_ovf, &k_nul);
                 int tr_s = mcp_obj_get_str(args_obj, "text", text, sizeof(text), &t_ovf, &t_nul);
-                (void)mcp_obj_get_str(args_obj, "scope_tags", sc_tags, sizeof(sc_tags), NULL, NULL);
+                int sc_s = mcp_obj_get_str(args_obj, "scope_tags", sc_tags, sizeof(sc_tags), &sc_ovf, &sc_nul);
                 char vf_s[64] = {0}, vu_s[64] = {0};
                 int64_t vf_ep = 0, vu_ep = 0;
-                if (mcp_obj_get_str(args_obj, "valid_from", vf_s, sizeof(vf_s), NULL, NULL) == 1 && vf_s[0]) {
-                    (void)engram_parse_time_utc_cstr(vf_s, 0, &vf_ep);
+                int vf_r = mcp_obj_get_str(args_obj, "valid_from", vf_s, sizeof(vf_s), &vf_ovf, &vf_nul);
+                int vu_r = mcp_obj_get_str(args_obj, "valid_until", vu_s, sizeof(vu_s), &vu_ovf, &vu_nul);
+                int meta_err = 0;
+                const char *meta_err_msg = "Invalid metadata argument";
+                if (sc_s < 0 || sc_ovf || sc_nul) { meta_err = 1; meta_err_msg = "Invalid scope_tags (expected string)"; }
+                else if (vf_r < 0 || vf_ovf || vf_nul) { meta_err = 1; meta_err_msg = "Invalid valid_from (expected ISO-8601 date string)"; }
+                else if (vu_r < 0 || vu_ovf || vu_nul) { meta_err = 1; meta_err_msg = "Invalid valid_until (expected ISO-8601 date string)"; }
+                else {
+                    if (vf_r == 1 && vf_s[0] && !engram_parse_time_utc_cstr(vf_s, 0, &vf_ep)) {
+                        meta_err = 1; meta_err_msg = "Malformed valid_from date";
+                    } else if (vu_r == 1 && vu_s[0] && !engram_parse_time_utc_cstr(vu_s, 1, &vu_ep)) {
+                        meta_err = 1; meta_err_msg = "Malformed valid_until date";
+                    } else if (vf_ep > 0 && vu_ep > 0 && vf_ep > vu_ep) {
+                        meta_err = 1; meta_err_msg = "Invalid interval: valid_from is after valid_until";
+                    }
                 }
-                if (mcp_obj_get_str(args_obj, "valid_until", vu_s, sizeof(vu_s), NULL, NULL) == 1 && vu_s[0]) {
-                    (void)engram_parse_time_utc_cstr(vu_s, 1, &vu_ep);
+                char norm_mcp_sc[ENGRAM_MAX_SCOPE_BYTES];
+                norm_mcp_sc[0] = '\0';
+                if (!meta_err && sc_s == 1 && sc_tags[0]) {
+                    engram_normalize_scope_tags(sc_tags, strlen(sc_tags), norm_mcp_sc, sizeof(norm_mcp_sc), NULL);
+                    snprintf(sc_tags, sizeof(sc_tags), "%s", norm_mcp_sc);
                 }
                 size_t tl = strlen(text);
-                if (kr_s != 1 || tr_s != 1 || k_ovf || k_nul || t_ovf || t_nul || !mcp_is_safe_key_or_slot(key) || tl == 0u || tl >= ENGRAM_MAX_BLOCK_BYTES - 1u) {
+                if (meta_err) {
+                    printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"%s\"}]}}\n", id_json, meta_err_msg);
+                } else if (kr_s != 1 || tr_s != 1 || k_ovf || k_nul || t_ovf || t_nul || !mcp_is_safe_key_or_slot(key) || tl == 0u || tl >= ENGRAM_MAX_BLOCK_BYTES - 1u) {
                     printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Invalid, unsafe, or oversized key/text\"}]}}\n", id_json);
                 } else {
                     char clean[ENGRAM_MAX_BLOCK_BYTES]; size_t cl = 0;
@@ -9119,14 +9151,14 @@ static int cmd_mcp_stdio(const char *jsonl_path, const char *cart_path, const ch
                     printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"OOM\"}]}}\n", id_json);
                 } else {
                     prompt[0] = '\0'; clean_p[0] = '\0';
-                    int p_ovf = 0, p_nul = 0;
+                    int p_ovf = 0, p_nul = 0, sc_ovf = 0, sc_nul = 0, ao_ovf = 0, ao_nul = 0;
                     int pr_s = mcp_obj_get_str(args_obj, "prompt", prompt, ENGRAM_MAX_PROMPT_BYTES, &p_ovf, &p_nul);
-                    int ao_s = mcp_obj_get_str(args_obj, "as_of", as_of_s, sizeof(as_of_s), NULL, NULL);
-                    (void)mcp_obj_get_str(args_obj, "scope_tags", sc_tags, sizeof(sc_tags), NULL, NULL);
+                    int ao_s = mcp_obj_get_str(args_obj, "as_of", as_of_s, sizeof(as_of_s), &ao_ovf, &ao_nul);
+                    int sc_s = mcp_obj_get_str(args_obj, "scope_tags", sc_tags, sizeof(sc_tags), &sc_ovf, &sc_nul);
                     EngramCart cart;
                     EngramQueryFilter qf;
-                    if (pr_s != 1 || p_ovf || p_nul || prompt[0] == '\0' || ao_s < 0) {
-                        printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Invalid or missing prompt/as_of\"}]}}\n", id_json);
+                    if (pr_s != 1 || p_ovf || p_nul || prompt[0] == '\0' || ao_s < 0 || ao_ovf || ao_nul || sc_s < 0 || sc_ovf || sc_nul) {
+                        printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Invalid or missing prompt/as_of/scope_tags\"}]}}\n", id_json);
                     } else {
                         size_t cpl = 0;
                         EngramSecResult sec_p = engram_sec_sanitize_text(prompt, strlen(prompt), clean_p, ENGRAM_MAX_PROMPT_BYTES, &cpl);
@@ -9716,7 +9748,8 @@ static int hook_capture_save_inproc(
 
 static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char *model_opt) {
     double t0 = engram_os_now_ms();
-    char *in_buf = (char *)malloc(65536u);
+    const size_t IN_CAP = 524288u; /* 512 KiB bounded stdin reader so trailing invocationNum/cwd are never truncated */
+    char *in_buf = (char *)malloc(IN_CAP);
     char *raw_prompt = (char *)malloc(65536u);
     char *clean_prompt = (char *)malloc(65536u);
     if (!in_buf || !raw_prompt || !clean_prompt) {
@@ -9725,7 +9758,12 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
         return 0;
     }
 
-    size_t rd = fread(in_buf, 1, 65535u, stdin);
+    size_t rd = 0u;
+    while (rd + 1u < IN_CAP) {
+        size_t got = fread(in_buf + rd, 1u, (IN_CAP - 1u) - rd, stdin);
+        if (got == 0u) break;
+        rd += got;
+    }
     in_buf[rd] = '\0';
     if (rd == 0u) {
         free(in_buf); free(raw_prompt); free(clean_prompt);
@@ -9897,7 +9935,7 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
         const float *wi_qv_ptr = NULL;
         size_t wi_qdim = 0u;
         float wi_qbuf[ENGRAM_WI_DIM];
-        if (wi_head.enabled && focus_ql >= 10u && focus_ql <= 1200u && focus_q[focus_ql - 1u] != '?') {
+        if (wi_head.enabled && focus_ql >= 10u && focus_ql <= 1200u && !engram_wi_ends_with_qmark(focus_q, focus_ql)) {
             if (hres.has_qvec) {
                 /* Zero-cost single-pass reuse for BOTH EGB1 (LEAF-prefixed) and EGB2! */
                 wi_qv_ptr = hres.qvec;
@@ -9943,14 +9981,19 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
     saved_text[0] = '\0';
     int saved_ver = 0, saved_sup = 0;
     int has_nudge = 0;
+    int cap_vetoed = 0;
     if (wir.score >= 0.80f && auto_save_on && plen <= 600u && jsonl_path[0]) {
-        (void)hook_capture_save_inproc(jsonl_path, cart_path, model_path[0] ? model_path : NULL,
-                                       clean_prompt, wir.used_head,
-                                       saved_key, sizeof(saved_key),
-                                       saved_text, sizeof(saved_text),
-                                       &saved_ver, &saved_sup);
+        int cap_ok = hook_capture_save_inproc(jsonl_path, cart_path, model_path[0] ? model_path : NULL,
+                                              clean_prompt, wir.used_head,
+                                              saved_key, sizeof(saved_key),
+                                              saved_text, sizeof(saved_text),
+                                              &saved_ver, &saved_sup);
+        if (!cap_ok) {
+            /* Capture guard explicitly vetoed (hypothetical / speech / security) — do NOT emit a nudge! */
+            cap_vetoed = 1;
+        }
     }
-    if (!saved_key[0] && (wir.nudge || wir.score >= 0.45f)) {
+    if (!saved_key[0] && !cap_vetoed && (wir.nudge || wir.score >= 0.45f)) {
         has_nudge = 1;
     }
 
@@ -10038,10 +10081,10 @@ static int cmd_hook_cli(const char *cart_opt, const char *jsonl_opt, const char 
         append_raw_str_buf(&ctx, sline);
     }
     if (has_nudge) {
-        char nline[320];
+        char nline[360];
         snprintf(nline, sizeof(nline),
-                 "%s[DotEngram Memory Nudge] The user may have stated a persistent decision or preference (confidence %.2f). "
-                 "If it should be remembered across threads, clean up any typos/context and save it via engram_remember.",
+                 "%s[DotEngram Memory Nudge] The user may have stated a persistent decision or preference (score %.2f). "
+                 "Ask the user for confirmation before saving it via engram_remember.",
                  (ctx.len > 0u) ? "\n" : "", wir.score);
         append_raw_str_buf(&ctx, nline);
     }

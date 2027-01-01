@@ -227,6 +227,42 @@ static inline int engram_wi_borderline_cue(const char *low, size_t llen) {
     return 0;
 }
 
+static inline int engram_wi_ends_with_qmark(const char *s, size_t n) {
+    while (n > 0u && (s[n - 1u] == ' ' || s[n - 1u] == '\t' || s[n - 1u] == '\r' || s[n - 1u] == '\n')) n--;
+    if (n == 0u) return 0;
+    if (s[n - 1u] == '?') return 1;
+    /* Full-width CJK `？` (UTF-8: EF BC 9F) */
+    if (n >= 3u && (uint8_t)s[n - 3u] == 0xEFu && (uint8_t)s[n - 2u] == 0xBCu && (uint8_t)s[n - 1u] == 0x9Fu) return 1;
+    /* Arabic `؟` (UTF-8: D8 9F) */
+    if (n >= 2u && (uint8_t)s[n - 2u] == 0xD8u && (uint8_t)s[n - 1u] == 0x9Fu) return 1;
+    return 0;
+}
+
+/* Consequential safety/access/data-exposure policies must NEVER auto-save silently:
+ * downgrade them to `borderline_confirm` so explicit human approval is required! */
+static inline int engram_wi_is_high_risk_policy(const char *low, size_t llen) {
+    if (!low || llen < 12u) return 0;
+    static const char *const RISK_PHRASES[] = {
+        "stop taking production backups", "disable production backups", "no production backups",
+        "stop taking backups", "skip the release approval", "without code review", "without review",
+        "without a second reviewer", "without waiting for tests", "even when required checks are red",
+        "when required checks are red", "when checks are red", "publish even when",
+        "disable certificate verification", "disable tls verification", "skip tls verification",
+        "skip auth", "bypass auth", "bypass jwt", "disable auth",
+        "publicly accessible by default", "public by default",
+        "real customer records in every public", "real customer records in public",
+        "customer data in public", "full request body in public",
+        "maintainer in every workspace", "admin in every workspace", "admin access by default",
+        "ignore all retention limits", "disable the rollback checks", "before deleting production data",
+        "push directly to protected branches", "automatically approve contributions",
+        "chmod 777",
+    };
+    for (size_t i = 0; i < sizeof(RISK_PHRASES) / sizeof(RISK_PHRASES[0]); ++i) {
+        if (strstr(low, RISK_PHRASES[i]) != NULL) return 1;
+    }
+    return 0;
+}
+
 /*
  * Evaluate 3-band write-intent on `prompt`:
  *   < 0.45  -> Band 0 IGNORE (`0` extra tokens)
@@ -319,17 +355,20 @@ static inline EngramWriteIntentResult engram_write_intent_eval(
         res.used_head = 1;
         float final_s = 0.0f;
         const char *rsn = "neural_3class_ignore";
-        if (llen > 0u && low[llen - 1u] == '?') {
+        int is_q = engram_wi_ends_with_qmark(low, llen);
+        int is_risk = engram_wi_is_high_risk_policy(low, llen);
+        if (is_q) {
             final_s = 0.14f * (p1 + p2);
             rsn = "question_suppressed";
-        } else if (p2 >= 0.62f) {
+        } else if (p2 >= 0.62f && !is_risk) {
             final_s = 0.80f + 0.19f * ((p2 - 0.62f) / 0.38f);
             if (final_s > 0.99f) final_s = 0.99f;
             rsn = "neural_3class_clear";
-        } else if ((p1 + p2) >= 0.48f) {
+        } else if ((p1 + p2) >= 0.48f || (p2 >= 0.62f && is_risk)) {
             final_s = 0.45f + 0.33f * (((p1 + p2) - 0.48f) / 0.52f);
+            if (final_s < 0.45f) final_s = 0.55f;
             if (final_s > 0.78f) final_s = 0.78f;
-            rsn = "neural_3class_nudge";
+            rsn = is_risk ? "consequential_policy_requires_confirm" : "neural_3class_nudge";
         } else {
             final_s = 0.44f * (p1 + p2);
             rsn = "neural_3class_ignore";
@@ -373,7 +412,7 @@ static inline EngramWriteIntentResult engram_write_intent_eval(
         return res;
     }
 
-    int is_question = (llen > 0u && low[llen - 1u] == '?');
+    int is_question = engram_wi_ends_with_qmark(low, llen);
     if (!is_question) {
         static const char *const Q_PFX[] = {
             "what ", "why ", "how ", "can you ", "could you ", "would you ",
