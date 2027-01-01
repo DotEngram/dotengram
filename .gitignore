@@ -1,0 +1,7 @@
+/target
+/engram
+/libengram.so
+/libengram.dylib
+/engram.dll
+*.tmp
+.engram/
