@@ -46,18 +46,6 @@ pub const MODEL_CATALOG: &[ModelSpec] = &[
 ];
 
 /// Display mode: DOTENGRAM_VISIBILITY or DOTENGRAM_DISPLAY = none|compact|expanded (default: compact = 1)
-pub fn get_display_mode_for_agent(agent: &str) -> i32 {
-    let has_env = std::env::var("DOTENGRAM_VISIBILITY")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| std::env::var("DOTENGRAM_DISPLAY").ok().filter(|s| !s.is_empty()))
-        .is_some();
-    if !has_env && agent == "codex" {
-        return 0;
-    }
-    get_display_mode()
-}
-
 pub fn get_display_mode() -> i32 {
     let v = std::env::var("DOTENGRAM_VISIBILITY")
         .ok()

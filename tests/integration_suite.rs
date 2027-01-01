@@ -4238,8 +4238,8 @@ asking for permission for ordinary editorial decisions.
 }
 
 #[test]
-fn test_opencode_v1_v2_wiring_and_codex_silent_default_notice() {
-    let dir = temp_dir("oc12_codex_disp");
+fn test_opencode_v1_v2_wiring_and_uniform_display_mode() {
+    let dir = temp_dir("oc12_uniform_disp");
     let home = dir.join("home");
     let repo = dir.join("repo");
     fs::create_dir_all(home.join(".config/opencode")).unwrap();
@@ -4293,8 +4293,8 @@ fn test_opencode_v1_v2_wiring_and_codex_silent_default_notice() {
     assert!(o_disc.status.success());
     assert!(!v1_path.exists() && !v2_dir.exists());
 
-    // 3. Codex hook omits systemMessage by default (avoiding Codex/T3 amber warning icon),
-    //    while honoring explicit DOTENGRAM_DISPLAY=compact|expanded and keeping Claude Code default visible.
+    // 3. Indicator visibility is controlled uniformly across all agents solely by
+    //    DOTENGRAM_DISPLAY / DOTENGRAM_VISIBILITY (none | compact [default] | expanded).
     let o_rem = Command::new(bin_path())
         .args(["remember", "--key", "pkg_rule", "--text", "Always use pnpm instead of npm in this repo."])
         .current_dir(&repo)
@@ -4330,27 +4330,31 @@ fn test_opencode_v1_v2_wiring_and_codex_silent_default_notice() {
         serde_json::from_slice::<serde_json::Value>(&ch.wait_with_output().unwrap().stdout).unwrap()
     };
 
-    let v_codex_def = run_agent_hook("codex", None);
-    assert!(
-        v_codex_def["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("pnpm"),
-        "codex must still inject memory context: {v_codex_def}"
-    );
-    assert!(
-        v_codex_def.get("systemMessage").is_none(),
-        "codex default must omit systemMessage so Codex/T3 does not render an amber warning: {v_codex_def}"
-    );
+    for agent in ["codex", "claude-code", "opencode"] {
+        let v_def = run_agent_hook(agent, None);
+        assert!(
+            v_def["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("pnpm"),
+            "{agent} must inject memory context: {v_def}"
+        );
+        let def_msg = v_def["systemMessage"].as_str().unwrap_or("");
+        assert!(
+            def_msg.contains("recalled 1 memory") && !def_msg.contains("Always use pnpm"),
+            "{agent} default must be compact systemMessage: {v_def}"
+        );
 
-    let v_codex_exp = run_agent_hook("codex", Some("compact"));
-    assert!(
-        v_codex_exp["systemMessage"].as_str().unwrap_or("").contains("recalled 1 memory"),
-        "codex explicit DOTENGRAM_DISPLAY=compact must still emit systemMessage: {v_codex_exp}"
-    );
+        let v_none = run_agent_hook(agent, Some("none"));
+        assert!(
+            v_none.get("systemMessage").is_none(),
+            "{agent} with DOTENGRAM_DISPLAY=none must omit systemMessage: {v_none}"
+        );
 
-    let v_claude_def = run_agent_hook("claude-code", None);
-    assert!(
-        v_claude_def["systemMessage"].as_str().unwrap_or("").contains("recalled 1 memory"),
-        "claude-code default must keep compact systemMessage: {v_claude_def}"
-    );
+        let v_exp = run_agent_hook(agent, Some("expanded"));
+        let exp_msg = v_exp["systemMessage"].as_str().unwrap_or("");
+        assert!(
+            exp_msg.contains("recalled 1 memory") && exp_msg.contains("Always use pnpm"),
+            "{agent} with DOTENGRAM_DISPLAY=expanded must include preview: {v_exp}"
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

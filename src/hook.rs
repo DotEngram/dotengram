@@ -16,7 +16,7 @@ use crate::handoff::{
 };
 use crate::model_mgr::{
     find_default_model_path, find_matching_installed_model, find_sibling_wi_head,
-    format_preview_line, get_display_mode_for_agent, resolve_personal_me,
+    format_preview_line, get_display_mode, resolve_personal_me,
 };
 use crate::norm::MAX_PROMPT_BYTES;
 use crate::os::{home_dir, now_epoch, now_ms, write_atomic_durable};
@@ -500,7 +500,7 @@ pub fn cmd_hook_ex(
             &rh.agent_label,
             rh.est_tokens,
         ));
-        let dmode = get_display_mode_for_agent(&agent);
+        let dmode = get_display_mode();
         let mut notice = format!("\u{25CF} DotEngram \u{00B7} {}", rh.badge_summary);
         if dmode == 2 {
             for pl in &rh.preview_lines {
@@ -884,7 +884,7 @@ pub fn cmd_hook_ex(
         return 0;
     }
 
-    let dmode = get_display_mode_for_agent(&agent);
+    let dmode = get_display_mode();
     let save_action = if cap_out.saved {
         if cap_out.superseded > 0 && cap_out.version > 1 {
             "updated 1 memory"
