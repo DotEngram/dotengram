@@ -19,6 +19,12 @@
         "url": "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.wi.bin",
         "bytes": 1036,
         "sha256": "33ab044f4dc3cba676d3a136a7feba903de02ce83f5ae98c793a20a7e14df422"
+      },
+      "config": {
+        "filename": "config.json",
+        "url": "https://huggingface.co/DotEngram/engram-1/resolve/main/config.json",
+        "bytes": 666,
+        "sha256": "87049624f22bc1bf3f7e4c4bad8642989d8f90dbb8193158756a4d12a062faba"
       }
     },
     {
@@ -36,6 +42,12 @@
         "url": "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/engram-1-multilingual.wi.bin",
         "bytes": 1036,
         "sha256": "d1c4f1ef032ced8909726e216da855f149f2c67d1d274fdc2a1e941f3486336a"
+      },
+      "config": {
+        "filename": "config.json",
+        "url": "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/config.json",
+        "bytes": 883,
+        "sha256": "2260b85c7ae6caded56c3a6a176d0c6f569f8b6df3e2c147e796dc3599f0970a"
       }
     }
   ]

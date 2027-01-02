@@ -5093,6 +5093,39 @@ fn test_polish_prompt_apply_validators_undo_mcp_and_semicolon_fix() {
         .unwrap();
     assert!(!o_pol_yes.status.success(), "POLARITY_FLIP must block --yes auto-apply");
 
+    // Verify space-separated "<number> <unit>" ("8 GB") triggers DROPPED_TOKEN
+    let semi_key = dotengram::cartridge::load_jsonl_blocks(&jsonl)
+        .into_iter()
+        .find(|b| b.alive && b.text.contains("8 GB"))
+        .map(|b| b.key)
+        .unwrap();
+    let bad_8gb = dir.join("bad_8gb.json");
+    fs::write(
+        &bad_8gb,
+        serde_json::json!({
+            "ops": [{
+                "op": "rewrite",
+                "old_keys": [semi_key],
+                "new_key": "ram_isolation",
+                "new_text": "Never load teacher and student models simultaneously; extract offline artifacts first."
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let o_8gb = Command::new(bin_path())
+        .args(["polish", repo.to_str().unwrap(), "--apply", bad_8gb.to_str().unwrap(), "--dry-run", "--json"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    let j_8gb: serde_json::Value = serde_json::from_slice(&o_8gb.stdout).unwrap();
+    assert!(
+        j_8gb["ops"][0]["warnings"].to_string().contains("8 GB"),
+        "dropping space-separated '8 GB' must trigger DROPPED_TOKEN: {j_8gb}"
+    );
+
     let bad_merge = dir.join("bad_merge.json");
     fs::write(&bad_merge, r#"{"ops":[{"op":"merge","old_keys":["cap_uk_spell","cap_us_spell"],"new_key":"cv_spelling","new_text":"Always use English spelling for job applications in this CV."}]}"#).unwrap();
     let o_m_yes = Command::new(bin_path())

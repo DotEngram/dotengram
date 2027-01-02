@@ -520,11 +520,67 @@ fn extract_concrete_tokens(text: &str) -> Vec<String> {
         rest = &after[e + 1..];
     }
 
-    // 2. Whitespace-separated concrete tokens: paths, --flags, emails, $ENV, numbers/ports/units
-    for raw_w in text.split_whitespace() {
-        let w = raw_w.trim_matches(|c: char| {
-            matches!(c, '`' | ',' | '.' | ';' | ':' | ')' | '(' | '\'' | '"')
-        });
+    // 2. Whitespace-separated concrete tokens: paths, --flags, emails, $ENV, numbers/ports/units,
+    //    and space-separated "<number> <unit>" pairs (e.g. "8 GB", "15 minutes", "4 spaces").
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .map(|raw_w| {
+            raw_w.trim_matches(|c: char| {
+                matches!(c, '`' | ',' | '.' | ';' | ':' | ')' | '(' | '\'' | '"')
+            })
+        })
+        .collect();
+    for (idx, &w) in words.iter().enumerate() {
+        if w.is_empty() {
+            continue;
+        }
+        if w.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && w.chars().any(|c| c.is_ascii_digit())
+            && idx + 1 < words.len()
+        {
+            let unit = words[idx + 1].to_ascii_lowercase();
+            if matches!(
+                unit.as_str(),
+                "gb" | "gib"
+                    | "mb"
+                    | "mib"
+                    | "kb"
+                    | "kib"
+                    | "tb"
+                    | "ms"
+                    | "s"
+                    | "sec"
+                    | "secs"
+                    | "second"
+                    | "seconds"
+                    | "min"
+                    | "mins"
+                    | "minute"
+                    | "minutes"
+                    | "hr"
+                    | "hrs"
+                    | "hour"
+                    | "hours"
+                    | "day"
+                    | "days"
+                    | "pt"
+                    | "px"
+                    | "mm"
+                    | "cm"
+                    | "space"
+                    | "spaces"
+                    | "page"
+                    | "pages"
+                    | "line"
+                    | "lines"
+                    | "token"
+                    | "tokens"
+                    | "tok"
+            ) {
+                push_uniq(format!("{} {}", w, words[idx + 1]));
+                continue;
+            }
+        }
         if w.len() < 2 {
             continue;
         }

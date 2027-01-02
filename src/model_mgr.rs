@@ -19,6 +19,9 @@ pub struct ModelSpec {
     pub wi_filename: &'static str,
     pub wi_url: &'static str,
     pub wi_sha256: &'static str,
+    pub config_filename: &'static str,
+    pub config_url: &'static str,
+    pub config_sha256: &'static str,
     pub desc: &'static str,
 }
 
@@ -31,6 +34,9 @@ pub const MODEL_CATALOG: &[ModelSpec] = &[
         wi_filename: "engram-1.wi.bin",
         wi_url: "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.wi.bin",
         wi_sha256: "33ab044f4dc3cba676d3a136a7feba903de02ce83f5ae98c793a20a7e14df422",
+        config_filename: "engram-1.config.json",
+        config_url: "https://huggingface.co/DotEngram/engram-1/resolve/main/config.json",
+        config_sha256: "87049624f22bc1bf3f7e4c4bad8642989d8f90dbb8193158756a4d12a062faba",
         desc: "Default English local model (19.7 MiB, CPU-only, optional; lexical fast-path works offline)",
     },
     ModelSpec {
@@ -41,6 +47,9 @@ pub const MODEL_CATALOG: &[ModelSpec] = &[
         wi_filename: "engram-1-multilingual.wi.bin",
         wi_url: "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/engram-1-multilingual.wi.bin",
         wi_sha256: "d1c4f1ef032ced8909726e216da855f149f2c67d1d274fdc2a1e941f3486336a",
+        config_filename: "engram-1-multilingual.config.json",
+        config_url: "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/config.json",
+        config_sha256: "2260b85c7ae6caded56c3a6a176d0c6f569f8b6df3e2c147e796dc3599f0970a",
         desc: "14-language local model (EN, ZH-CN/ZH-TW, HI/Hinglish, TA, BN, TE, ES, DE, FR, RO, JA, PT, AR; 67.8 MiB, CPU-only)",
     },
 ];
@@ -277,7 +286,15 @@ fn download_http(url: &str, dst_tmp: &Path) -> bool {
     }
 
     let mut cmd = Command::new("curl");
-    cmd.args(["-fsSL", "--connect-timeout", "10", "--max-time", "300"]);
+    cmd.args([
+        "-fsSL",
+        "-A",
+        &format!("dotengram/{}", ENGRAM_VERSION_STR),
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "300",
+    ]);
     if let Some(ref hp) = hdr_path {
         cmd.arg("-K").arg(hp);
     }
@@ -578,6 +595,46 @@ pub fn cmd_model(args: &[String]) -> i32 {
                 return 1;
             }
 
+            // Fetch standard HuggingFace model `config.json` metadata alongside weights
+            // (verifies exact SHA-256 against catalog; non-fatal if an offline custom `--url`
+            // mirror omits `config.json`). Zero telemetry, zero install IDs.
+            let cfg_url = if let Some(bu) = base_url {
+                format!("{}/config.json", bu.trim_end_matches('/'))
+            } else {
+                spec.config_url.to_string()
+            };
+            let cfg_tmp = dest.join(format!(".engram_cfg_{}.tmp", pid));
+            let cfg_final = dest.join(spec.config_filename);
+            let mut config_pulled = false;
+            if download_http(&cfg_url, &cfg_tmp) {
+                let cfg_act = sha256_file_hex(&cfg_tmp).unwrap_or_default();
+                let cfg_ok = if base_url.is_none() {
+                    sha256_eq_ci(&cfg_act, spec.config_sha256)
+                } else {
+                    std::fs::read(&cfg_tmp)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                        .is_some_and(|v| v.is_object())
+                };
+                if cfg_ok {
+                    if std::fs::rename(&cfg_tmp, &cfg_final).is_ok() {
+                        config_pulled = true;
+                    } else {
+                        let _ = std::fs::remove_file(&cfg_tmp);
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&cfg_tmp);
+                    audit_auto_log(
+                        &cfg_final,
+                        "model_pull_config_hash_mismatch",
+                        &cfg_final.display().to_string(),
+                        &cfg_act,
+                    );
+                }
+            } else {
+                let _ = std::fs::remove_file(&cfg_tmp);
+            }
+
             let mut active_set = false;
             let mut recompiled_personal = false;
             if is_default_dest {
@@ -592,6 +649,7 @@ pub fn cmd_model(args: &[String]) -> i32 {
                 "bytes": fsz,
                 "verified_sha256": actual,
                 "wi_head_pulled": true,
+                "config_pulled": config_pulled,
                 "active_model_set": active_set,
                 "recompiled_personal": recompiled_personal,
                 "wall_ms": (now_ms() - t0),
