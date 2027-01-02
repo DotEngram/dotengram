@@ -1,8 +1,12 @@
 # DotEngram
 
-**Memory you can plug in.**
+**Local memory your coding agents don't have to remember to use.**
 
-Save a project rule in one coding agent and use it in another. Your memory is stored and searched on your machine.
+- **Recalls automatically:** rules that match your prompt are added before your agent answers.
+- **Saves as you work:** clear project rules are kept, and you can undo mistakes.
+- **Handles change:** clear updates replace old rules, and expired ones stay out.
+
+Automatic in Claude Code, Codex, OpenCode, and Gemini CLI. Cursor works through MCP.
 
 *Early release: expect rough edges.*
 
