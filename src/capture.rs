@@ -40,18 +40,75 @@ pub struct ProseCues {
 }
 
 #[inline]
-pub fn starts_with_ci(s: &str, pfx: &str) -> bool {
-    let sb = s.as_bytes();
-    let pb = pfx.as_bytes();
-    if pb.len() > sb.len() {
-        return false;
+pub fn lowercase_unicode_norm(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
     }
-    for i in 0..pb.len() {
-        if !sb[i].eq_ignore_ascii_case(&pb[i]) {
-            return false;
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        for lc in ch.to_lowercase() {
+            match lc {
+                'ţ' => out.push('ț'),
+                'ş' => out.push('ș'),
+                other => out.push(other),
+            }
         }
     }
-    true
+    out
+}
+
+pub fn strip_prefix_ci<'a>(s: &'a str, pfx: &str) -> Option<&'a str> {
+    if s.is_ascii() && pfx.is_ascii() {
+        let sb = s.as_bytes();
+        let pb = pfx.as_bytes();
+        if pb.len() > sb.len() {
+            return None;
+        }
+        for i in 0..pb.len() {
+            if !sb[i].eq_ignore_ascii_case(&pb[i]) {
+                return None;
+            }
+        }
+        return Some(&s[pb.len()..]);
+    }
+    let mut s_it = s.char_indices();
+    let mut p_it = pfx.chars();
+    let mut end_byte = 0usize;
+    loop {
+        let Some(pc) = p_it.next() else {
+            return Some(&s[end_byte..]);
+        };
+        let (si, sc) = s_it.next()?;
+        let mut sc_low = sc.to_lowercase();
+        let sc1 = sc_low.next()?;
+        if sc_low.next().is_some() {
+            return None;
+        }
+        let sc_norm = match sc1 {
+            'ţ' => 'ț',
+            'ş' => 'ș',
+            c => c,
+        };
+        let mut pc_low = pc.to_lowercase();
+        let pc1 = pc_low.next()?;
+        if pc_low.next().is_some() {
+            return None;
+        }
+        let pc_norm = match pc1 {
+            'ţ' => 'ț',
+            'ş' => 'ș',
+            c => c,
+        };
+        if sc_norm != pc_norm {
+            return None;
+        }
+        end_byte = si + sc.len_utf8();
+    }
+}
+
+#[inline]
+pub fn starts_with_ci(s: &str, pfx: &str) -> bool {
+    strip_prefix_ci(s, pfx).is_some()
 }
 
 #[inline]
@@ -352,7 +409,7 @@ pub fn is_personal_preference(key: &str, text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
-    let low = text[..text.floor_char_boundary(text.len().min(1023))].to_ascii_lowercase();
+    let low = lowercase_unicode_norm(&text[..text.floor_char_boundary(text.len().min(1023))]);
     const PERS_CUES: &[&str] = &[
         "my preference",
         "i prefer ",
@@ -411,30 +468,44 @@ pub fn strip_capture_preamble(text: &str) -> String {
         "remember: ",
         "note to self: ",
         "ține minte că ",
+        "ține minte ca ",
+        "tine minte că ",
         "tine minte ca ",
+        "ține minte: ",
+        "tine minte: ",
         "nu uita că ",
         "nu uita ca ",
+        "nu uita: ",
+        "recuerda que ",
+        "recuerda: ",
+        "souviens-toi que ",
+        "merk dir: ",
     ];
     let mut changed = true;
     while changed && !s.is_empty() {
         changed = false;
         for &p in PREAMBLES {
-            if starts_with_ci(s, p) && s.len() > p.len() + 10 {
-                s = s[p.len()..].trim_start();
-                changed = true;
-                break;
+            if let Some(rest) = strip_prefix_ci(s, p) {
+                let rest = rest.trim_start();
+                if rest.len() > 10 {
+                    s = rest;
+                    changed = true;
+                    break;
+                }
             }
         }
     }
-    let mut out = s.to_string();
-    if let Some(first) = out.as_bytes().first().copied() {
-        if first.is_ascii_lowercase() {
-            unsafe {
-                out.as_bytes_mut()[0] = first.to_ascii_uppercase();
+    if let Some(first_ch) = s.chars().next() {
+        if first_ch.is_lowercase() {
+            let mut out = String::with_capacity(s.len() + 2);
+            for uc in first_ch.to_uppercase() {
+                out.push(uc);
             }
+            out.push_str(&s[first_ch.len_utf8()..]);
+            return out;
         }
     }
-    out
+    s.to_string()
 }
 
 pub fn derive_key(text: &str) -> String {
@@ -466,7 +537,14 @@ pub fn derive_key(text: &str) -> String {
         "de acum inainte,",
         "de acum inainte ",
         "ține minte că ",
+        "ține minte ca ",
+        "tine minte că ",
         "tine minte ca ",
+        "ține minte:",
+        "tine minte:",
+        "nu uita că ",
+        "nu uita ca ",
+        "nu uita:",
         "règle:",
         "regel:",
         "regla:",
@@ -486,6 +564,10 @@ pub fn derive_key(text: &str) -> String {
         "în acest cv ",
         "in acest cv,",
         "in acest cv ",
+        "în acest proiect,",
+        "în acest proiect ",
+        "in acest proiect,",
+        "in acest proiect ",
         "we always ",
         "we never ",
         "always ",
@@ -510,8 +592,8 @@ pub fn derive_key(text: &str) -> String {
         stripped = false;
         body = body.trim_start_matches([' ', '\t', ',', ':', '-']);
         for &cue in LEAD_CUES {
-            if starts_with_ci(body, cue) {
-                body = &body[cue.len()..];
+            if let Some(rest) = strip_prefix_ci(body, cue) {
+                body = rest;
                 stripped = true;
                 break;
             }
@@ -572,8 +654,9 @@ pub fn derive_key(text: &str) -> String {
     const KEY_FILLERS: &[&str] = &[
         "in", "we", "if", "to", "of", "at", "by", "as", "is", "it", "be", "do", "so", "an",
         "my", "our", "you", "your", "they", "here", "there", "that", "this", "cv", "project",
-        "codebase", "workspace", "repository", "alway", "acest", "aceasta", "regul", "mereu",
-        "totdeauna", "folosim", "punem", "pentru", "din", "care", "este", "sunt", "cet", "cette",
+        "codebase", "workspace", "repository", "alway", "acest", "acesta", "aceasta", "regul",
+        "regula", "mereu", "intotdeauna", "totdeauna", "niciodata", "folosim", "punem", "pentru",
+        "fara", "inainte", "din", "care", "este", "sunt", "cet", "cette",
     ];
     let subj: Vec<String> = extract_subject_tokens(body)
         .into_iter()
@@ -605,7 +688,7 @@ pub fn evaluate_sanitized_ex(clean_msg: &str, neural_confirmed: bool) -> Capture
     d.clean_text = clean_msg[..cut].to_string();
 
     let nl_cnt = d.clean_text.bytes().filter(|&b| b == b'\n').count();
-    let low = d.clean_text.to_ascii_lowercase();
+    let low = lowercase_unicode_norm(&d.clean_text);
 
     if nl_cnt >= 3
         || low.contains("traceback (most recent")
@@ -630,7 +713,15 @@ pub fn evaluate_sanitized_ex(clean_msg: &str, neural_confirmed: bool) -> Capture
         || starts_with_ci(&low, "important:")
         || starts_with_ci(&low, "standing rule:")
         || starts_with_ci(&low, "from now on")
-        || starts_with_ci(&low, "going forward");
+        || starts_with_ci(&low, "going forward")
+        || starts_with_ci(&low, "regulă:")
+        || starts_with_ci(&low, "regula:")
+        || starts_with_ci(&low, "regulă personală:")
+        || starts_with_ci(&low, "regula personala:")
+        || starts_with_ci(&low, "de acum înainte")
+        || starts_with_ci(&low, "de acum inainte")
+        || starts_with_ci(&low, "ține minte")
+        || starts_with_ci(&low, "tine minte");
 
     if let Some(sg) = speech_guard_reason(&low, has_explicit_prefix) {
         d.reason = sg;
@@ -748,6 +839,18 @@ pub fn evaluate_sanitized_ex(clean_msg: &str, neural_confirmed: bool) -> Capture
         "save this ",
         "save that ",
         "remember this",
+        "regulă:",
+        "regula:",
+        "regulă personală:",
+        "regula personala:",
+        "de acum înainte",
+        "de acum inainte",
+        "ține minte că ",
+        "ține minte ca ",
+        "tine minte că ",
+        "tine minte ca ",
+        "ține minte:",
+        "tine minte:",
         "remember that ",
         "bookmark this",
         "store this ",

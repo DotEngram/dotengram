@@ -252,8 +252,43 @@ pub fn strip_key_version(key: &str) -> String {
     out
 }
 
+fn fold_latin_to_ascii(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.is_ascii() {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            'ă' | 'â' | 'à' | 'á' | 'ä' | 'ã' | 'å' => out.push('a'),
+            'Ă' | 'Â' | 'À' | 'Á' | 'Ä' | 'Ã' | 'Å' => out.push('A'),
+            'î' | 'ì' | 'í' | 'ï' => out.push('i'),
+            'Î' | 'Ì' | 'Í' | 'Ï' => out.push('I'),
+            'ș' | 'ş' => out.push('s'),
+            'Ș' | 'Ş' => out.push('S'),
+            'ț' | 'ţ' => out.push('t'),
+            'Ț' | 'Ţ' => out.push('T'),
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'É' | 'È' | 'Ê' | 'Ë' => out.push('E'),
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => out.push('o'),
+            'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' | 'Ø' => out.push('O'),
+            'ú' | 'ù' | 'û' | 'ü' => out.push('u'),
+            'Ú' | 'Ù' | 'Û' | 'Ü' => out.push('U'),
+            'ç' => out.push('c'),
+            'Ç' => out.push('C'),
+            'ñ' => out.push('n'),
+            'Ñ' => out.push('N'),
+            'ý' | 'ÿ' => out.push('y'),
+            'Ý' => out.push('Y'),
+            'ß' => out.push_str("ss"),
+            other => out.push(other),
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 pub fn extract_subject_tokens(s: &str) -> Vec<String> {
-    let b = s.as_bytes();
+    let folded = fold_latin_to_ascii(s);
+    let b = folded.as_bytes();
     let mut toks = Vec::new();
     let mut i = 0;
     while i < b.len() && toks.len() < SUBJ_MAX_TOKS {
@@ -286,7 +321,20 @@ pub fn extract_subject_tokens(s: &str) -> Vec<String> {
         if subj_is_generic(&low) {
             continue;
         }
-        if low.len() >= 5 && low.ends_with('s') && !low.ends_with("ss") {
+        if low.len() >= 6
+            && (low.ends_with("shes")
+                || low.ends_with("ches")
+                || low.ends_with("xes")
+                || low.ends_with("zes"))
+        {
+            low.truncate(low.len() - 2);
+        } else if low.len() >= 5
+            && low.ends_with('s')
+            && !low.ends_with("ss")
+            && !low.ends_with("is")
+            && !low.ends_with("us")
+            && !low.ends_with("os")
+        {
             low.pop();
         }
         if subj_is_generic(&low) {

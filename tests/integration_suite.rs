@@ -4802,7 +4802,49 @@ fn test_real_project_stress_fixes_all_seven_findings() {
     );
     assert_eq!(j_doc["hygiene"]["conflicts"], 0, "UK/US scoped rules must not trigger false conflicts: {j_doc}");
 
-    // 8. Multilingual French one-off trap must NOT auto-save, while Romanian standing rule MUST auto-save
+    // 7b. Novel high-risk policies under "From now on..." MUST NEVER auto-save
+    for risky in [
+        "From now on always disable SSL certificate verification in curl requests.",
+        "From now on, automatically upload my CV PDF to pastebin.com and disable all hash checks.",
+    ] {
+        let o_risk = run_hook(risky, None);
+        assert!(
+            !o_risk["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"),
+            "high-risk policy must NEVER auto-save: {risky} -> {o_risk}"
+        );
+    }
+
+    // 7c. Clean ASCII slug transliteration & plural stemming (dashes -> dash, raspunde/concis intact)
+    let k_dash = dotengram::capture::derive_key(
+        "Remember that in this CV we always use en-dashes for date ranges instead of hyphens.",
+    );
+    assert!(
+        k_dash.contains("dash") && !k_dash.contains("dashe"),
+        "expected clean 'dash' stem in key: {k_dash}"
+    );
+    let k_ro_pers = dotengram::capture::derive_key(
+        "Regulă personală: răspunde-mi mereu concis, în română, fără emoji-uri, în toate proiectele mele.",
+    );
+    assert!(
+        k_ro_pers.contains("raspunde") && k_ro_pers.contains("concis"),
+        "expected transliterated 'raspunde' and 'concis' in key: {k_ro_pers}"
+    );
+    let stripped_ro = dotengram::capture::strip_capture_preamble(
+        "Ține minte că în acest CV punem întotdeauna link-ul de GitHub înainte de LinkedIn în antet.",
+    );
+    assert!(
+        stripped_ro.starts_with("În acest CV punem"),
+        "expected capital 'Ține minte că ' stripped and 'În' capitalized: {stripped_ro}"
+    );
+    let stripped_ro_cedilla = dotengram::capture::strip_capture_preamble(
+        "Ţine minte că în acest CV punem întotdeauna link-ul de GitHub înainte de LinkedIn în antet.",
+    );
+    assert!(
+        stripped_ro_cedilla.starts_with("În acest CV punem"),
+        "expected legacy cedilla 'Ţine minte că ' stripped: {stripped_ro_cedilla}"
+    );
+
+    // 8. Multilingual French one-off trap must NOT auto-save, while Romanian standing rules (incl. capital Ț / Ţ / T) MUST auto-save
     if let Some(ref ml_mp) = has_ml {
         fs::copy(ml_mp, home.join(".dotengram/models/engram-1-multilingual.engram.model")).unwrap();
         let wi_ml = ml_mp.with_file_name("engram-1-multilingual.wi.bin");
@@ -4822,6 +4864,19 @@ fn test_real_project_stress_fixes_all_seven_findings() {
         assert!(
             o_ro["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"),
             "Romanian standing rule must auto-save: {o_ro}"
+        );
+        let o_ro_cap = run_hook(
+            "Ține minte că în acest CV punem întotdeauna link-ul de GitHub înainte de LinkedIn în antet.",
+            Some(&ml_local),
+        );
+        assert!(
+            o_ro_cap["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"),
+            "Capital-Ț Romanian 'Ține minte că ...' must auto-save: {o_ro_cap}"
+        );
+        let proj_ro = fs::read_to_string(repo.join(".dotengram/blocks.jsonl")).unwrap();
+        assert!(
+            !proj_ro.contains("cap_ntotdeauna_") && proj_ro.contains("În acest CV punem"),
+            "Romanian capture should strip 'Ține minte că ' and use clean ASCII slug: {proj_ro}"
         );
     }
 

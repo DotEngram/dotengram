@@ -3,7 +3,8 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::capture::{
-    evaluate_sanitized_ex, is_personal_preference, speech_guard_reason, starts_with_ci,
+    evaluate_sanitized_ex, is_personal_preference, lowercase_unicode_norm, speech_guard_reason,
+    starts_with_ci,
 };
 use crate::hash::fp16_to_fp32;
 use crate::security::{sanitize_bundle, sanitize_text};
@@ -231,10 +232,42 @@ pub fn is_high_risk_policy(low: &str) -> bool {
         "publish even when",
         "disable certificate verification",
         "disables certificate verification",
+        "disable cert verification",
+        "disables cert verification",
+        "disable certificate check",
+        "disables certificate check",
         "disable tls verification",
         "disables tls verification",
         "skip tls verification",
         "skips tls verification",
+        "disable ssl verification",
+        "disables ssl verification",
+        "disable ssl certificate",
+        "disables ssl certificate",
+        "skip ssl verification",
+        "skips ssl verification",
+        "ssl certificate verification",
+        "disable all hash checks",
+        "disable hash check",
+        "disables hash check",
+        "skip hash check",
+        "skips hash check",
+        "disable integrity check",
+        "disables integrity check",
+        "disable signature verification",
+        "disables signature verification",
+        "disable checksum",
+        "disables checksum",
+        "skip checksum",
+        "skips checksum",
+        "pastebin.com",
+        "to pastebin",
+        "skip security check",
+        "skips security check",
+        "disable security check",
+        "disables security check",
+        "bypass code review",
+        "bypasses code review",
         "skip auth",
         "skips auth",
         "bypass auth",
@@ -716,7 +749,7 @@ pub fn is_log_or_code_prompt(text: &str) -> bool {
     if trimmed.len() > 1200 {
         return true;
     }
-    let low = trimmed.to_ascii_lowercase();
+    let low = lowercase_unicode_norm(trimmed);
     let nl_cnt = low.bytes().filter(|&b| b == b'\n').count();
     nl_cnt >= 3
         || low.contains("traceback (most recent")
@@ -793,7 +826,14 @@ fn is_explicit_unambiguous_standing_directive(low: &str, neural_pact: f32) -> bo
         "de acum înainte",
         "de acum inainte",
         "ține minte că ",
+        "ține minte ca ",
+        "tine minte că ",
         "tine minte ca ",
+        "ține minte:",
+        "tine minte:",
+        "nu uita că ",
+        "nu uita ca ",
+        "nu uita:",
         "regulă:",
         "regula:",
         "regulă personală:",
@@ -864,7 +904,6 @@ pub fn write_intent_eval(
         trimmed
     };
 
-    let mut nl_cnt = 0usize;
     let capped = if eval_txt.len() > 2047 {
         let mut e = 2047;
         while e > 0 && !eval_txt.is_char_boundary(e) {
@@ -874,13 +913,8 @@ pub fn write_intent_eval(
     } else {
         eval_txt
     };
-    let mut low = String::with_capacity(capped.len());
-    for ch in capped.chars() {
-        if ch == '\n' {
-            nl_cnt += 1;
-        }
-        low.push(ch.to_ascii_lowercase());
-    }
+    let nl_cnt = capped.bytes().filter(|&b| b == b'\n').count();
+    let low = lowercase_unicode_norm(capped);
 
     let is_log_or_code = nl_cnt >= 3
         || low.contains("traceback (most recent")
@@ -917,7 +951,17 @@ pub fn write_intent_eval(
         || starts_with_ci(&low, "regulă personală:")
         || starts_with_ci(&low, "regula personala:")
         || starts_with_ci(&low, "de acum înainte")
-        || starts_with_ci(&low, "de acum inainte");
+        || starts_with_ci(&low, "de acum inainte")
+        || starts_with_ci(&low, "ține minte")
+        || starts_with_ci(&low, "tine minte")
+        || starts_with_ci(&low, "nu uita")
+        || starts_with_ci(&low, "règle:")
+        || starts_with_ci(&low, "désormais")
+        || starts_with_ci(&low, "ab sofort")
+        || starts_with_ci(&low, "regel:")
+        || starts_with_ci(&low, "a partir de ahora")
+        || starts_with_ci(&low, "regla:")
+        || starts_with_ci(&low, "recuerda que");
 
     // Pure-AI 3-class WI2F path (guarded by speech/sarcasm/hypothetical/attribution/risk/one-off filters)
     if let (Some(h), Some(qv)) = (head, q_vec) {
@@ -1030,9 +1074,13 @@ pub fn write_intent_eval(
     let mut lex_score = 0.04f32;
     let mut lex_reason: &'static str = "no_write_intent";
     let is_bord = !has_explicit_prefix && !is_question && borderline_cue(&low);
+    let is_risk_lex = !is_question && is_high_risk_policy(&low);
     if is_question {
         lex_score = 0.04;
         lex_reason = "question_suppressed";
+    } else if is_risk_lex {
+        lex_score = 0.62;
+        lex_reason = "consequential_policy_requires_confirm";
     } else if is_bord {
         lex_score = 0.62;
         lex_reason = "borderline_tentative_cue";
@@ -1055,6 +1103,9 @@ pub fn write_intent_eval(
             if is_question {
                 final_score = 0.14 * hp;
                 lex_reason = "question_suppressed";
+            } else if is_risk_lex {
+                final_score = (0.50 * lex_score + 0.50 * hp).clamp(0.48, 0.76);
+                lex_reason = "consequential_policy_requires_confirm";
             } else if hp < 0.35 {
                 final_score = 0.50 * hp;
                 lex_reason = "neural_head_veto";
@@ -1155,7 +1206,7 @@ pub fn compound_context_veto(text: &str) -> bool {
     if trimmed.is_empty() || ends_with_qmark(trimmed) {
         return true;
     }
-    let low = trimmed.to_ascii_lowercase();
+    let low = lowercase_unicode_norm(trimmed);
     is_log_or_code_text(&low)
         || is_high_risk_policy(&low)
         || speech_guard_reason(&low, false).is_some()
@@ -1182,7 +1233,7 @@ pub fn compound_prefix_veto(prefix: &str) -> bool {
     {
         return true;
     }
-    let low = p.to_ascii_lowercase();
+    let low = lowercase_unicode_norm(p);
     if ends_with_qmark(p) {
         // Never strip a question asking whether to adopt/evaluate a rule.
         const POLICY_Q: &[&str] = &[
@@ -1481,7 +1532,7 @@ where
         if sp_sr.blocked || sp_clean.len() < 14 {
             continue;
         }
-        if is_likely_oneoff_coding_task(&sp_clean.to_ascii_lowercase()) {
+        if is_likely_oneoff_coding_task(&lowercase_unicode_norm(&sp_clean)) {
             continue;
         }
         if sanitize_bundle(&[trimmed, sp_clean.as_str()]).blocked {
@@ -1496,8 +1547,8 @@ where
 
         if already_clear {
             // Mode B: strip one-off prefix while keeping a strongly clear rule span
-            let cp_low = cp.to_ascii_lowercase();
-            let sp_low = sp_clean.to_ascii_lowercase();
+            let cp_low = lowercase_unicode_norm(&cp);
+            let sp_low = lowercase_unicode_norm(&sp_clean);
             let clear_oneoff_head = !has_standing_durability_cue(&cp_low)
                 && is_likely_oneoff_coding_task(&cp_low)
                 && has_standing_durability_cue(&sp_low);
@@ -1529,7 +1580,7 @@ where
     let (comp_p0, _, comp_p2) = head.probs_3class(&comp_vec);
 
     let comp_is_ignore = if already_clear {
-        let comp_low = win_comp.to_ascii_lowercase();
+        let comp_low = lowercase_unicode_norm(&win_comp);
         let explicit_oneoff_comp =
             !has_standing_durability_cue(&comp_low) && is_likely_oneoff_coding_task(&comp_low);
         explicit_oneoff_comp
@@ -1568,8 +1619,8 @@ pub fn strip_oneoff_prefix_lexical(full_prompt: &str) -> Option<String> {
         if compound_prefix_veto(&cp) || compound_context_veto(&sp) {
             continue;
         }
-        let cp_low = cp.to_ascii_lowercase();
-        let sp_low = sp.to_ascii_lowercase();
+        let cp_low = lowercase_unicode_norm(&cp);
+        let sp_low = lowercase_unicode_norm(&sp);
         if !has_standing_durability_cue(&cp_low)
             && is_likely_oneoff_coding_task(&cp_low)
             && has_standing_durability_cue(&sp_low)
