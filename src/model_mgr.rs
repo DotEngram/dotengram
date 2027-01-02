@@ -8,7 +8,7 @@ use crate::egb::{model_file_fingerprint, BertModel};
 use crate::hash::sha256_file_hex;
 use crate::os::{home_dir, now_ms, write_atomic_durable, FileLock};
 
-pub const ENGRAM_VERSION_STR: &str = "1.0.0";
+pub const ENGRAM_VERSION_STR: &str = "1.0.1";
 
 #[derive(Debug, Clone, Copy)]
 pub struct ModelSpec {
@@ -27,19 +27,6 @@ pub struct ModelSpec {
 
 pub const MODEL_CATALOG: &[ModelSpec] = &[
     ModelSpec {
-        name: "engram-1",
-        filename: "engram-1.engram.model",
-        default_url: "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.engram.model",
-        default_sha256: "b112a10914f6e87ba59ca6a78c5a23619fd7aeb8fe27d324a6cb2b1502452cc0",
-        wi_filename: "engram-1.wi.bin",
-        wi_url: "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.wi.bin",
-        wi_sha256: "33ab044f4dc3cba676d3a136a7feba903de02ce83f5ae98c793a20a7e14df422",
-        config_filename: "engram-1.config.json",
-        config_url: "https://huggingface.co/DotEngram/engram-1/resolve/main/config.json",
-        config_sha256: "87049624f22bc1bf3f7e4c4bad8642989d8f90dbb8193158756a4d12a062faba",
-        desc: "Default English local model (19.7 MiB, CPU-only, optional; lexical fast-path works offline)",
-    },
-    ModelSpec {
         name: "engram-1-multilingual",
         filename: "engram-1-multilingual.engram.model",
         default_url: "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/engram-1-multilingual.engram.model",
@@ -50,7 +37,20 @@ pub const MODEL_CATALOG: &[ModelSpec] = &[
         config_filename: "engram-1-multilingual.config.json",
         config_url: "https://huggingface.co/DotEngram/engram-1-multilingual/resolve/main/config.json",
         config_sha256: "2260b85c7ae6caded56c3a6a176d0c6f569f8b6df3e2c147e796dc3599f0970a",
-        desc: "14-language local model (EN, ZH-CN/ZH-TW, HI/Hinglish, TA, BN, TE, ES, DE, FR, RO, JA, PT, AR; 67.8 MiB, CPU-only)",
+        desc: "Default 14-language local model (EN, ZH-CN/ZH-TW, HI/Hinglish, TA, BN, TE, ES, DE, FR, RO, JA, PT, AR; 67.8 MiB, CPU-only)",
+    },
+    ModelSpec {
+        name: "engram-1",
+        filename: "engram-1.engram.model",
+        default_url: "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.engram.model",
+        default_sha256: "b112a10914f6e87ba59ca6a78c5a23619fd7aeb8fe27d324a6cb2b1502452cc0",
+        wi_filename: "engram-1.wi.bin",
+        wi_url: "https://huggingface.co/DotEngram/engram-1/resolve/main/engram-1.wi.bin",
+        wi_sha256: "33ab044f4dc3cba676d3a136a7feba903de02ce83f5ae98c793a20a7e14df422",
+        config_filename: "engram-1.config.json",
+        config_url: "https://huggingface.co/DotEngram/engram-1/resolve/main/config.json",
+        config_sha256: "87049624f22bc1bf3f7e4c4bad8642989d8f90dbb8193158756a4d12a062faba",
+        desc: "Legacy English-only lite model (19.7 MiB, CPU-only; kept for backward compatibility)",
     },
 ];
 

@@ -62,7 +62,7 @@ pub fn model_file_fingerprint(path: &Path) -> Option<(u32, [u8; 32])> {
     arr.copy_from_slice(&out);
     Some((magic, arr))
 }
-pub const BERT_MAX_SEQ: usize = 512;
+pub const BERT_MAX_SEQ: usize = 4096;
 pub const BERT_POOL_MEAN: u32 = 0;
 pub const BERT_POOL_CLS: u32 = 1;
 pub const BERT_FLAG_L2: u32 = 1;
@@ -297,7 +297,7 @@ impl BertModel {
         if !(1..=32).contains(&hdr.n_heads) || !hdr.hidden_size.is_multiple_of(hdr.n_heads) {
             return Err("invalid n_heads".into());
         }
-        if !(8..=2048).contains(&hdr.max_pos) {
+        if !(8..=4096).contains(&hdr.max_pos) {
             return Err("invalid max_pos".into());
         }
         if (hdr.flags & BERT_FLAG_POS_OFF2) != 0 && hdr.max_pos < 10 {
@@ -570,9 +570,21 @@ impl BertModel {
         }
     }
 
+    /// Maximum token sequence length supported by this loaded model (up to `BERT_MAX_SEQ` = 4096).
+    pub fn max_seq_len(&self) -> usize {
+        let pos_off = if (self.hdr.flags & BERT_FLAG_POS_OFF2) != 0 {
+            2usize
+        } else {
+            0usize
+        };
+        (self.hdr.max_pos as usize)
+            .saturating_sub(pos_off)
+            .min(BERT_MAX_SEQ)
+    }
+
     /// Encode a document / raw text (no EGB1 query prefix), using 2-thread fast path.
     pub fn encode(&self, text: &str) -> (Vec<f32>, usize) {
-        let ids = self.tokenize(text, BERT_MAX_SEQ);
+        let ids = self.tokenize(text, self.max_seq_len());
         let t = ids.len();
         let mut scratch = BertScratch::default();
         let vec = self.forward_ids_impl(&ids, &mut scratch, true);
@@ -591,7 +603,7 @@ impl BertModel {
 
     /// Single-threaded zero-allocation encode (for batch parallel loops like `dotengram compile`).
     pub fn encode_with_scratch(&self, text: &str, scratch: &mut BertScratch) -> (Vec<f32>, usize) {
-        let ids = self.tokenize(text, BERT_MAX_SEQ);
+        let ids = self.tokenize(text, self.max_seq_len());
         let t = ids.len();
         let vec = self.forward_ids_impl(&ids, scratch, false);
         (vec, t)
@@ -2449,5 +2461,39 @@ mod neon_parity_tests {
             let ref_v = (x[d] - mean) * inv * ln_w[d] + ln_b[d];
             assert!((ln_y[d] - ref_v).abs() < 1e-5, "LN mismatch at {d}");
         }
+    }
+}
+
+#[cfg(test)]
+mod egb_4k_tests {
+    use super::*;
+
+    #[test]
+    fn test_bert_max_seq_4k_ceiling() {
+        assert_eq!(BERT_MAX_SEQ, 4096);
+        let make_hdr = |max_pos: u32| {
+            let mut h = vec![0u8; 88];
+            h[0..4].copy_from_slice(&MAGIC_BERT_EGB1.to_le_bytes());
+            h[4..8].copy_from_slice(&1u32.to_le_bytes());
+            h[8..12].copy_from_slice(&100u32.to_le_bytes());
+            h[12..16].copy_from_slice(&32u32.to_le_bytes());
+            h[16..20].copy_from_slice(&64u32.to_le_bytes());
+            h[20..24].copy_from_slice(&1u32.to_le_bytes());
+            h[24..28].copy_from_slice(&2u32.to_le_bytes());
+            h[28..32].copy_from_slice(&max_pos.to_le_bytes());
+            h[32..36].copy_from_slice(&8u32.to_le_bytes());
+            h[36..40].copy_from_slice(&8u32.to_le_bytes());
+            h
+        };
+        let err_4k = BertModel::load_bytes(make_hdr(4096)).err().unwrap();
+        assert!(
+            !err_4k.contains("max_pos"),
+            "max_pos=4096 should be accepted, got: {err_4k}"
+        );
+        let err_over = BertModel::load_bytes(make_hdr(4097)).err().unwrap();
+        assert!(
+            err_over.contains("max_pos"),
+            "max_pos=4097 should be rejected, got: {err_over}"
+        );
     }
 }

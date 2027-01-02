@@ -79,11 +79,9 @@ A long instruction file loads everything, including rules that are out of date. 
 | Full `CLAUDE.md` | Too large to load | All | 1,227,092 |
 | First 500 rules | 1.8% | 32 per turn | 22,967 |
 | Keyword search | 53.1% | 15 | 81.6 |
-| **DotEngram** | **81.4%** | **0** | **22.6** |
+| **DotEngram** | **89.4%** | **0** | **28.8** |
 
-With the multilingual model, DotEngram finds **89.4%** (24.5 tokens per question; combining both models reaches **90.3%**).
-
-Recall is measured on 113 questions that have an answer. On 19 more that have none, DotEngram correctly returned nothing 13 times. The data is synthetic and made by us, so [check it and run it yourself](benchmarks/meridian_132/).
+Recall is measured on 113 questions that have an answer (including 29/30 across 14 languages). On 19 more that have none, DotEngram correctly returned nothing 13 times. The data is synthetic and made by us, so [check it and run it yourself](benchmarks/meridian_132/).
 
 ## Works with
 
@@ -117,7 +115,7 @@ No. It aims to save clear standing rules and ignore one-off requests. It can get
 Yes. Read it first with `dotengram inspect team.dotengram`, then approve it with `dotengram mount team.dotengram`.
 
 **Which languages work?**
-English by default, and 14 languages with the multilingual model. Run `dotengram connect --custom` to choose it.
+14 languages out of the box (English, Chinese, Hindi/Hinglish, Tamil, Bengali, Telugu, Spanish, German, French, Romanian, Japanese, Portuguese, Arabic, and mixed-language prompts) via the 68 MB local `engram-1-multilingual` model.
 
 ## Known limitations
 

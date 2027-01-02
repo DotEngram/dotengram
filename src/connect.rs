@@ -964,12 +964,11 @@ fn run_custom_wizard(
     println!();
 
     if !skip_model {
-        println!("1. Language model:");
-        println!("   1) English \u{2014} engram-1 (20 MB)");
-        println!("   2) Multilingual \u{2014} 14 languages (68 MB)");
-        println!("   3) None \u{2014} lexical only (0 MB)");
+        println!("1. Local AI model:");
+        println!("   1) engram-1-multilingual \u{2014} 14 languages (68 MB, recommended)");
+        println!("   2) None \u{2014} lexical only (0 MB)");
         loop {
-            print!("   Choose [1/2/3] (current: {}): ", model_label(model_choice));
+            print!("   Choose [1/2] (current: {}): ", model_label(model_choice));
             let _ = io::stdout().flush();
             let Some(ans) = reader.read_line() else {
                 return false;
@@ -977,18 +976,14 @@ fn run_custom_wizard(
             match ans.trim() {
                 "" => break,
                 "1" => {
-                    *model_choice = "engram-1".to_string();
-                    break;
-                }
-                "2" => {
                     *model_choice = "engram-1-multilingual".to_string();
                     break;
                 }
-                "3" => {
+                "2" => {
                     *model_choice = "none".to_string();
                     break;
                 }
-                _ => println!("   Please choose 1, 2, or 3."),
+                _ => println!("   Please choose 1 or 2."),
             }
         }
         println!();
@@ -1080,7 +1075,7 @@ pub fn cmd_connect(args: &[String]) -> i32 {
     let mut model_choice = if std::env::var("DOTENGRAM_NO_MODEL").as_deref() == Ok("1") {
         "none".to_string()
     } else {
-        "engram-1".to_string()
+        "engram-1-multilingual".to_string()
     };
     let mut skip_model = false;
     let mut skip_personal = false;
@@ -1110,18 +1105,13 @@ pub fn cmd_connect(args: &[String]) -> i32 {
             }
             "--model" if i + 1 < args.len() => {
                 model_choice = args[i + 1].clone();
-                if model_choice != "engram-1" {
+                if model_choice != "engram-1-multilingual" {
                     plan_modified = true;
                 }
                 i += 2;
             }
-            "--english" => {
-                model_choice = "engram-1".to_string();
-                i += 1;
-            }
             "--multilingual" => {
                 model_choice = "engram-1-multilingual".to_string();
-                plan_modified = true;
                 i += 1;
             }
             "--no-model" => {
@@ -1210,9 +1200,7 @@ pub fn cmd_connect(args: &[String]) -> i32 {
                        -y, --yes          Non-interactive: accept defaults and connect detected tools\n\
                        --connect          Consent to wiring detected tools\n\
                        --no-hooks         Skip AI tool config edits\n\
-                       --english          Use engram-1 (20 MB, default)\n\
-                       --multilingual     Use engram-1-multilingual (68 MB, 14 languages)\n\
-                       --no-model         Skip local AI model download\n\
+                       --no-model         Skip local AI model download (default: engram-1-multilingual, 68 MB)\n\
                        --skip-model       Do not download/check models (hooks/MCP only)\n\
                        --no-auto-save     Persist auto-save off (nudge only)\n\
                        --with-handoff     Opt in to automatic cross-agent handoff (Stop/SessionStart)\n\
@@ -1400,7 +1388,7 @@ pub fn cmd_connect(args: &[String]) -> i32 {
                 );
             }
         } else {
-            println!("Skipped local AI model download (pull anytime: dotengram model pull engram-1).");
+            println!("Skipped local AI model download (pull anytime: dotengram model pull engram-1-multilingual).");
         }
     }
 

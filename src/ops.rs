@@ -2896,7 +2896,7 @@ pub fn cmd_embed_batch(model_path: &Path, tsv_path: &Path) -> i32 {
             continue;
         }
         let q0 = now_ms();
-        let tids = bm.tokenize(ln, 512);
+        let tids = bm.tokenize(ln, bm.max_seq_len());
         let vec = bm.forward_ids(&tids);
         let qms = now_ms() - q0;
         let idx = lats.len();

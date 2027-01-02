@@ -1,6 +1,6 @@
 [package]
 name = "dotengram"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "DotEngram — Drop-in Rust engine for swappable local AI memory cartridges"
 license = "Apache-2.0"

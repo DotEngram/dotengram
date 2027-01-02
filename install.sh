@@ -10,7 +10,7 @@ Usage: sh install.sh [OPTIONS]
   --prefix <dir>      Install directory prefix (default: \$HOME/.local)
   --version <tag>     Release tag to download (default: latest)
   --from-source       Build from local checkout Cargo.toml (rejected when piped)
-  --english | --multilingual | --no-model
+  --no-model          Skip local AI model download (default: engram-1-multilingual, 68 MB)
   --auto-save | --no-auto-save | --with-handoff | --no-handoff
   --connect | --connect-only | --no-hooks | --custom | -y, --yes
   --uninstall-hooks   Remove DotEngram hooks, MCP entries & plugins ('dotengram disconnect')
@@ -77,7 +77,7 @@ main() {
   set -eu
   REPO="DotEngram/dotengram"; PREFIX="${PREFIX:-$HOME/.local}"; VERSION="${DOTENGRAM_VERSION:-latest}"
   FROM_SOURCE=0; DRY_RUN=0; CONNECT_ONLY=0; UNINSTALL_HOOKS=0; YES_MODE=0; CUSTOM_MODE=0
-  CONNECT_MODE="auto"; MODEL_CHOICE="engram-1"; AUTO_SAVE=1; WITH_HANDOFF=0; CONNECT_FLAGS=""
+  CONNECT_MODE="auto"; MODEL_CHOICE="engram-1-multilingual"; AUTO_SAVE=1; WITH_HANDOFF=0; CONNECT_FLAGS=""
   [ "${DOTENGRAM_NO_MODEL:-0}" = "1" ] && { MODEL_CHOICE="none"; CONNECT_FLAGS=" --no-model"; }
 
   IS_PIPED="$(detect_piped "$0")"
@@ -97,8 +97,7 @@ main() {
       --connect-only|--hooks-only) CONNECT_ONLY=1; CONNECT_MODE="yes" ;;
       --no-hooks|--no-connect) CONNECT_MODE="no"; CONNECT_FLAGS="${CONNECT_FLAGS} --no-hooks" ;;
       --custom|--interactive) CUSTOM_MODE=1; CONNECT_FLAGS="${CONNECT_FLAGS} --custom" ;;
-      --english) MODEL_CHOICE="engram-1"; CONNECT_FLAGS="${CONNECT_FLAGS} --english" ;;
-      --multilingual) MODEL_CHOICE="engram-1-multilingual"; CONNECT_FLAGS="${CONNECT_FLAGS} --multilingual" ;;
+      --multilingual) MODEL_CHOICE="engram-1-multilingual" ;;
       --no-model) MODEL_CHOICE="none"; CONNECT_FLAGS="${CONNECT_FLAGS} --no-model" ;;
       --auto-save) AUTO_SAVE=1; CONNECT_FLAGS="${CONNECT_FLAGS} --auto-save" ;;
       --no-auto-save) AUTO_SAVE=0; CONNECT_FLAGS="${CONNECT_FLAGS} --no-auto-save" ;;
