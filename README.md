@@ -114,7 +114,7 @@ DotEngram saves and searches locally, with no account or telemetry. Your coding 
 No. It aims to save clear standing rules and ignore one-off requests. It can get this wrong, so use `dotengram undo` — or turn automatic saves off anytime with `dotengram auto-save disable`.
 
 **Can I use a teammate's memory file?**
-Yes. Read it first with `dotengram inspect team.engram`, then approve it with `dotengram mount team.engram`.
+Yes. Read it first with `dotengram inspect team.dotengram`, then approve it with `dotengram mount team.dotengram`.
 
 **Which languages work?**
 English by default, and 14 languages with the multilingual model. Run `dotengram connect --custom` to choose it.
