@@ -338,6 +338,10 @@ pub fn speech_guard_reason(low: &str, has_explicit_prefix: bool) -> Option<&'sta
         "comment says",
         "comment saying",
         "reviewer left a comment",
+        "reviewer noted",
+        "reviewer said",
+        "reviewer wrote",
+        "review comment",
         "previous company",
         "previous job",
         "last company",
@@ -766,6 +770,10 @@ pub fn evaluate_sanitized_ex(clean_msg: &str, neural_confirmed: bool) -> Capture
 
     if let Some(sg) = speech_guard_reason(&low, has_explicit_prefix) {
         d.reason = sg;
+        return d;
+    }
+    if !has_explicit_prefix && crate::wi::is_oneoff_url_inspection(&low) {
+        d.reason = "oneoff_url_inspection";
         return d;
     }
 

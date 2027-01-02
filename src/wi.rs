@@ -608,10 +608,190 @@ fn has_local_demonstrative_target(low: &str) -> bool {
     false
 }
 
+/// Detects explicit bookmark / save-for-later / persistent-reference cues (e.g. URL bookmarks).
+fn has_bookmark_or_save_cue(low: &str) -> bool {
+    const BOOKMARK_CUES: &[&str] = &[
+        "bookmark",
+        "save this",
+        "save that",
+        "save the link",
+        "save the url",
+        "save link",
+        "save url",
+        "save for later",
+        "save it for",
+        "for later",
+        "for future reference",
+        "future reference",
+        "store this",
+        "store the link",
+        "store the url",
+        "in memory",
+        "to memory",
+        "keep this link",
+        "keep this url",
+        "keep this repo",
+        "keep this page",
+        "keep this handy",
+        "keep it handy",
+        "keep this for",
+        "keep it for",
+        "note to self",
+        "pin our",
+        "pin this",
+        "pin the",
+        "pinned to",
+        "add to roadmap",
+        "for our roadmap",
+        "for our launch",
+        "reference url",
+        "reference link",
+        "keep track",
+        // Multilingual bookmark / save cues
+        "salvează",
+        "salveaza",
+        "sauvegarde",
+        "merke dir",
+        "speichere",
+        "guarda este",
+        "guardar este",
+        "ブックマーク",
+        "保存",
+    ];
+    if BOOKMARK_CUES.iter().any(|c| low.contains(c)) {
+        return true;
+    }
+    low.contains("keep ") && sup_has_word(low, "handy")
+}
+
+/// Detects one-off URL inspection / lookup / review / summary prompts (e.g.
+/// `"https://github.com/org/repo\n\ncheck this competitor"`, `"review this PR: https://..."`)
+/// that carry NO standing-rule, bookmark, or save-for-later intent, so Write-Intent stays
+/// completely silent instead of firing a false Memory Nudge.
+pub fn is_oneoff_url_inspection(low: &str) -> bool {
+    if !(low.contains("http://") || low.contains("https://")) {
+        return false;
+    }
+    if has_standing_durability_cue(low)
+        || has_bookmark_or_save_cue(low)
+        || extra_decision_cue(low)
+    {
+        return false;
+    }
+    // Strip URL tokens so we inspect only the user's accompanying instruction text.
+    let mut rest = String::with_capacity(low.len());
+    for part in low.split_whitespace() {
+        let p = part.trim_matches(|c: char| matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\''));
+        if p.starts_with("http://") || p.starts_with("https://") {
+            continue;
+        }
+        if !rest.is_empty() {
+            rest.push(' ');
+        }
+        rest.push_str(part);
+    }
+    let rest = rest.trim();
+    if rest.is_empty() {
+        // Bare pasted URL with no save/bookmark/rule instruction is not a memory directive.
+        return true;
+    }
+    const URL_INSPECT_PHRASES: &[&str] = &[
+        "check this",
+        "check that",
+        "check out",
+        "check if",
+        "check whether",
+        "check what",
+        "check how",
+        "check why",
+        "look at",
+        "look into",
+        "take a look",
+        "have a look",
+        "tell me",
+        "give me",
+        "show me",
+        "find out",
+        "see if",
+        "see how",
+        "see what",
+        "worth studying",
+        "worth looking",
+        "key takeaways",
+        "tl;dr",
+        "tldr",
+        "what does",
+        "what is",
+        "what's",
+        "how does",
+        "how do",
+        "why does",
+        "who made",
+        "can you",
+        "could you",
+        // Multilingual URL lookup/review phrases
+        "verifică",
+        "verifica",
+        "uită-te",
+        "uita-te",
+        "analizează",
+        "analizeaza",
+        "rezumă",
+        "rezuma",
+        "regarde",
+        "vérifie",
+        "verifie",
+        "résume",
+        "schau dir",
+        "prüfe",
+        "pruefe",
+        "fasse zusammen",
+        "revisa",
+        "mira",
+        "analiza",
+    ];
+    if URL_INSPECT_PHRASES.iter().any(|p| rest.contains(p)) {
+        return true;
+    }
+    const URL_INSPECT_VERBS: &[&str] = &[
+        "check",
+        "review",
+        "inspect",
+        "analyze",
+        "analyse",
+        "audit",
+        "investigate",
+        "explore",
+        "examine",
+        "evaluate",
+        "study",
+        "assess",
+        "summarize",
+        "summarise",
+        "read",
+        "skim",
+        "scan",
+        "open",
+        "visit",
+        "fetch",
+        "browse",
+        "compare",
+        "explain",
+        "describe",
+        "verify",
+        "debug",
+        "diagnose",
+        "reproduce",
+        "highlight",
+        "extract",
+    ];
+    URL_INSPECT_VERBS.iter().any(|v| sup_has_word(rest, v))
+}
+
 /// Detects one-off local coding/UI/CLI/refactor/debug requests that lack standing/durable policy
 /// cues so they downgrade from silent auto-save (`clear_auto`) to `borderline_confirm` (nudge/ask).
 pub fn is_likely_oneoff_coding_task(low: &str) -> bool {
-    if has_standing_durability_cue(low) {
+    if has_standing_durability_cue(low) || has_bookmark_or_save_cue(low) {
         return false;
     }
     if has_local_demonstrative_target(low) {
@@ -988,10 +1168,26 @@ pub fn write_intent_eval(
                 res.nudge_text = None;
                 return res;
             }
+            if !has_explicit_prefix && is_oneoff_url_inspection(&low) {
+                res.score = 0.08;
+                res.band = WI_BAND_IGNORE;
+                res.band_name = "ignore";
+                res.nudge = 0;
+                res.reason = "oneoff_url_inspection";
+                res.nudge_text = None;
+                return res;
+            }
             let is_q = ends_with_qmark(&low);
             let is_risk = is_high_risk_policy(&low);
             let is_oneoff_task =
                 !is_q && !is_risk && is_likely_oneoff_coding_task(&low);
+            let long_prose_weak_nudge = low.len() > 280
+                && p2 < 0.62
+                && !has_explicit_prefix
+                && !has_standing_durability_cue(&low)
+                && !has_bookmark_or_save_cue(&low)
+                && !extra_decision_cue(&low)
+                && !borderline_cue(&low);
             let explicit_clear_rescue = !is_q
                 && !is_risk
                 && !is_oneoff_task
@@ -1004,6 +1200,8 @@ pub fn write_intent_eval(
                 (s, "neural_3class_clear")
             } else if explicit_clear_rescue {
                 (0.86, "explicit_directive_corroborated")
+            } else if long_prose_weak_nudge {
+                (0.20 * (p1 + p2), "long_prose_weak_nudge_suppressed")
             } else if (p1 + p2) >= 0.48 || (p2 >= 0.62 && (is_risk || is_oneoff_task)) {
                 let mut s = 0.45 + 0.33 * (((p1 + p2) - 0.48) / 0.52);
                 if s < 0.45 {
@@ -1052,6 +1250,11 @@ pub fn write_intent_eval(
     if let Some(sg) = speech_guard_reason(&low, has_explicit_prefix) {
         res.score = 0.08;
         res.reason = sg;
+        return res;
+    }
+    if !has_explicit_prefix && is_oneoff_url_inspection(&low) {
+        res.score = 0.08;
+        res.reason = "oneoff_url_inspection";
         return res;
     }
 
@@ -1221,6 +1424,7 @@ pub fn compound_context_veto(text: &str) -> bool {
     is_log_or_code_text(&low)
         || is_high_risk_policy(&low)
         || speech_guard_reason(&low, false).is_some()
+        || is_oneoff_url_inspection(&low)
         || borderline_cue(&low)
 }
 

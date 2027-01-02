@@ -159,6 +159,171 @@ pub fn select_neural_elbow_k(exc: &[f32], elbow_ratio: f32, max_k: usize) -> usi
     keep
 }
 
+/// Calibrated neural elbow selector that guards secondary hits (`k >= 1`) against
+/// tangential background bleed while preserving genuine multi-rule recall.
+pub fn select_neural_hits_k(
+    hres: &EgbSearchRes,
+    n_slots: usize,
+    elbow_ratio: f32,
+    max_k: usize,
+) -> usize {
+    if hres.n == 0 || max_k == 0 {
+        return 0;
+    }
+    let bg_base = if n_slots < 8 {
+        (0.78 * hres.cos_bg_mean).min(0.28)
+    } else {
+        0.78 * hres.cos_bg_mean
+    };
+    let exc: Vec<f32> = hres.scores[..hres.n]
+        .iter()
+        .map(|&s| (s - bg_base).max(0.0))
+        .collect();
+    let base_k = select_neural_elbow_k(&exc, elbow_ratio, max_k);
+    if base_k <= 1 || n_slots < 16 {
+        return base_k;
+    }
+
+    let is_egb2 = hres.mode_name == "egb2_hybrid" || hres.qvec_is_egb2;
+    let abs_c_floor = if is_egb2 { 0.480f32 } else { 0.360f32 };
+    let mu = hres.cos_bg_mean;
+    let sd = hres.cos_bg_std.max(0.030);
+    let cos_exc_0 = (hres.cos_vals[0] - mu).max(0.01);
+    let top_exc = exc[0];
+    let homog_mu_floor = if is_egb2 { 0.440f32 } else { 0.310f32 };
+    let homog_c_floor = if is_egb2 { 0.590f32 } else { 0.465f32 };
+    let homog_exc_floor = if is_egb2 { 0.105f32 } else { 0.115f32 };
+
+    let mut keep = 1usize;
+    for k in 1..base_k {
+        let ck = hres.cos_vals[k];
+        let cos_exc_k = ck - mu;
+        let z_k = cos_exc_k / sd;
+        let strong_fused_synergy = exc[k] >= 0.22;
+        let coherent_homog_sec = n_slots < 1000
+            && mu >= homog_mu_floor
+            && ck >= homog_c_floor
+            && cos_exc_k >= homog_exc_floor
+            && z_k >= 1.65
+            && cos_exc_k >= cos_exc_0 * 0.72;
+
+        // Prune secondary hits sitting below the absolute neural floor unless they are strong
+        // statistical outliers (`z_k >= 3.0`, e.g. 2-char abbreviations) or have strong fused synergy.
+        if ck < abs_c_floor && z_k < 3.0 && !strong_fused_synergy {
+            break;
+        }
+        // On non-tiny cartridges, prune secondary hits sitting inside the background noise tail
+        // unless they are genuine homogeneous-project peers or strong fused matches.
+        if n_slots >= 32 && z_k < 2.15 && !coherent_homog_sec && !strong_fused_synergy {
+            break;
+        }
+        // Prevent a weak-cosine tangential block from riding in behind a sharp top-1 neural hit.
+        if cos_exc_0 >= 0.16 && cos_exc_k < cos_exc_0 * 0.60 && z_k < 2.80 && !strong_fused_synergy
+        {
+            break;
+        }
+        // When top-1 itself barely cleared background, require tighter secondary dominance.
+        if top_exc < 0.16 && z_k < 2.35 && !coherent_homog_sec && exc[k] < top_exc * 0.86 {
+            break;
+        }
+        keep += 1;
+    }
+    keep
+}
+
+/// Returns `true` when a short, non-question prompt consists exclusively of conversational
+/// acknowledgments, confirmations, generic option selections, and function words (zero
+/// domain/topic query terms), so retrieval stays cleanly silent.
+pub fn is_conversational_ack_or_selection(prompt: &str) -> bool {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.len() > 80 {
+        return false;
+    }
+    if has_question_mark(trimmed)
+        || trimmed.contains("://")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('`')
+        || trimmed.contains('=')
+        || trimmed.contains('_')
+        || trimmed.contains('@')
+        || trimmed.contains("--")
+    {
+        return false;
+    }
+    let low = crate::capture::lowercase_unicode_norm(trimmed);
+    let mut tok_cnt = 0usize;
+    for raw_tok in low.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '.' | ',' | '!' | ';' | ':' | '-' | '\u{2014}' | '\u{2013}' | '"' | '(' | ')'
+                    | '[' | ']' | '{' | '}' | '#' | '\u{201C}' | '\u{201D}'
+            )
+    }) {
+        let tok = raw_tok.trim_matches(['\'', '\u{2018}', '\u{2019}']);
+        if tok.is_empty() {
+            continue;
+        }
+        tok_cnt += 1;
+        if tok_cnt > 10 {
+            return false;
+        }
+        // Single ASCII letter (e.g. "option A", "choice B") or single digit (e.g. "option 2", "#1")
+        if tok.len() == 1 {
+            let b = tok.as_bytes()[0];
+            if b.is_ascii_alphabetic() || (b'1'..=b'9').contains(&b) {
+                continue;
+            }
+            return false;
+        }
+        let is_non_substantive = matches!(
+            tok,
+            // Function words / pronouns / modals (explicitly EXCLUDING interrogatives)
+            "a" | "an" | "the" | "and" | "or" | "but" | "so" | "to" | "of" | "in" | "on" | "at"
+                | "for" | "with" | "by" | "from" | "as" | "is" | "are" | "am" | "was" | "were"
+                | "be" | "been" | "it" | "its" | "it's" | "this" | "that" | "that's" | "these"
+                | "those" | "i" | "i'm" | "i'll" | "i'd" | "me" | "my" | "we" | "we'll"
+                | "we're" | "us" | "our" | "you" | "your" | "they" | "them" | "do" | "does"
+                | "did" | "let" | "lets" | "let's" | "can" | "could" | "will" | "would"
+                | "should" | "just" | "now" | "then" | "here" | "there" | "up" | "out" | "all"
+                | "both" | "very" | "really" | "too" | "also" | "still" | "same" | "next"
+                | "other" | "more" | "much" | "bit" | "one" | "ones"
+            // Conversational acknowledgments, confirmations, greetings, and politeness
+                | "yes" | "yeah" | "yep" | "yup" | "ya" | "yah" | "yea" | "no" | "nope" | "nah"
+                | "ok" | "okay" | "kk" | "sure" | "alright" | "fine" | "good" | "great" | "cool"
+                | "nice" | "awesome" | "perfect" | "wonderful" | "excellent" | "fantastic"
+                | "sweet" | "solid" | "fair" | "agreed" | "agree" | "correct" | "right"
+                | "exact" | "exactly" | "definitely" | "absolutely" | "totally" | "certainly"
+                | "indeed" | "confirmed" | "confirm" | "approved" | "approve" | "lgtm"
+                | "thanks" | "thank" | "thx" | "ty" | "please" | "pls" | "plz" | "got"
+                | "gotcha" | "understood" | "makes" | "sense" | "sounds" | "looks" | "seems"
+                | "works" | "bet" | "deal" | "done" | "ready" | "hey" | "hi" | "hello" | "yo"
+                | "um" | "uh" | "hmm" | "hm" | "oh" | "ah" | "well" | "actually" | "anyway"
+                | "btw" | "thing"
+            // Generic turn-continuation and option-selection words
+                | "go" | "ahead" | "proceed" | "continue" | "carry" | "keep" | "going" | "move"
+                | "forward" | "start" | "begin" | "run" | "execute" | "apply" | "try" | "pick"
+                | "choose" | "select" | "take" | "use" | "stick" | "follow" | "ship" | "make"
+                | "get" | "set" | "give" | "option" | "options" | "choice" | "choices"
+                | "variant" | "alternative" | "approach" | "path" | "plan" | "route" | "way"
+                | "item" | "step" | "number" | "num" | "two" | "three" | "four" | "five"
+                | "six" | "seven" | "eight" | "nine" | "ten" | "first" | "second" | "third"
+                | "fourth" | "fifth" | "1st" | "2nd" | "3rd" | "4th" | "5th"
+            // Common multilingual pure acknowledgments
+                | "oui" | "merci" | "d'accord" | "parfait" | "super" | "bien" | "ja" | "danke"
+                | "gut" | "klar" | "genau" | "alles" | "sí" | "si" | "gracias" | "vale"
+                | "claro" | "genial" | "bueno" | "da" | "bine" | "mersi" | "mulțumesc"
+                | "multumesc" | "sigur" | "はい" | "了解" | "ありがとう" | "好的" | "明白"
+                | "谢谢" | "نعم" | "شكراً" | "شكرا" | "ठीक" | "हाँ" | "धन्यवाद"
+        );
+        if !is_non_substantive {
+            return false;
+        }
+    }
+    tok_cnt > 0
+}
+
 pub fn est_tokens(s: &str) -> usize {
     let mut words = 0usize;
     let mut in_w = false;
@@ -247,7 +412,9 @@ fn is_stopword(w: &[u8]) -> bool {
         b"did", b"can", b"could", b"should", b"would", b"will", b"if", b"else", b"not", b"no",
         b"all", b"any", b"some", b"into", b"out", b"up", b"down", b"over", b"under", b"about",
         b"than", b"then", b"there", b"here", b"has", b"have", b"had", b"using", b"used", b"use",
-        b"make", b"get", b"set", b"new", b"file", b"code", b"line",
+        b"make", b"get", b"set", b"new", b"file", b"code", b"line", b"yeah", b"yes", b"yep",
+        b"yup", b"ok", b"okay", b"sure", b"alright", b"thanks", b"thank", b"please", b"just",
+        b"also", b"um", b"uh", b"hey", b"hi", b"hello", b"nope", b"nah",
     ];
     SW.contains(&w)
 }
@@ -967,6 +1134,13 @@ pub fn cart_egb_hybrid_search_ex(
     let mut out = EgbSearchRes::default();
     let max_k = max_k.clamp(1, 8);
 
+    if !is_long_haystack && is_conversational_ack_or_selection(san_prompt) {
+        out.abstained = true;
+        out.mode_name = "abstained_conversational_ack";
+        out.stop_reason = "abstained_conversational_ack";
+        return Ok((out, 0));
+    }
+
     if cart_query_has_unknown_explicit_id(cart, san_prompt, dh, bh, qf) {
         out.abstained = true;
         out.mode_name = "abstained_unknown_id";
@@ -1329,12 +1503,23 @@ pub fn cart_egb_hybrid_search_ex(
                 let lex_grounded = if is_long_haystack && !is_question_win {
                     top_cid[0]
                         || (top_ehcnt >= 2 && top_cov[0] >= 0.25 && top_lscore >= nfloor * 1.25)
-                        || (top_ehcnt >= 3 && top_lscore >= nfloor * 1.50)
+                        || (top_ehcnt >= 3
+                            && top_cov[0] >= 0.12
+                            && top_lscore >= nfloor * 1.50
+                            && c0 >= abs_c0_floor
+                            && z0 >= 2.20)
                         || (top_ehcnt >= 2 && top_cov[0] >= 0.55 && top_lscore >= 2.0)
                 } else if n_elig < 1000 {
                     top_cid[0]
                         || (top_ehcnt >= 2 && top_cov[0] >= 0.25 && top_lscore >= nfloor * 1.25)
                         || (top_ehcnt >= 3 && top_cov[0] >= 0.18 && top_lscore >= nfloor * 1.50)
+                        || (has_qmark
+                            && top_ehcnt >= 1
+                            && top_melen >= 5
+                            && top_cov[0] >= 0.20
+                            && top_lscore >= nfloor * 1.25
+                            && c0 >= abs_c0_floor
+                            && z0 >= 2.50)
                 } else if !small_single_short {
                     let has_exact_or_strong_typo =
                         top_ehcnt >= 1 || (top_hcnt >= 2 && top_cov[0] >= 0.35 && z0 >= 2.2);
@@ -1371,8 +1556,12 @@ pub fn cart_egb_hybrid_search_ex(
                 let c_peak = if top_ehcnt >= 1 { c0.max(max_cos) } else { c0 };
                 let exc_peak = c_peak - mu;
                 let z_peak = exc_peak / sd;
+                let coherent_non_q_ok = has_qmark
+                    || (top_ehcnt >= 2 && top_cov[0] >= 0.15)
+                    || (z_peak >= 2.75 && exc_peak >= 0.160 && gap_z >= 0.65);
                 let coherent_project_hit = !is_long_haystack
                     && n_elig < 1000
+                    && coherent_non_q_ok
                     && if is_egb2 {
                         c_peak >= 0.590 && mu >= 0.440 && exc_peak >= 0.105 && z_peak >= 1.65
                     } else {
@@ -1383,6 +1572,7 @@ pub fn cart_egb_hybrid_search_ex(
                     let small_c_floor = if is_egb2 { 0.680 } else { 0.580 };
                     let mid_c_floor = if is_egb2 { 0.640 } else { 0.550 };
                     let large_c_floor = if is_egb2 { 0.620 } else { 0.525 };
+                    let haystack_lowcov_c_floor = if is_egb2 { 0.660 } else { 0.540 };
                     if c0 < abs_c0_floor
                         || (z0 < ev_z + 0.10 && exc0 < 0.225)
                         || (!strong_neural_hit
@@ -1399,7 +1589,12 @@ pub fn cart_egb_hybrid_search_ex(
                             && c0 < small_c_floor)
                         || (is_long_haystack
                             && !is_question_win
-                            && (z0 < ev_z + 0.40 || exc0 < 0.195))
+                            && (z0 < ev_z + 0.40
+                                || exc0 < 0.195
+                                || (top_cov[0] < 0.12
+                                    && (c0 < haystack_lowcov_c_floor
+                                        || exc0 < 0.250
+                                        || z0 < ev_z + 0.70))))
                     {
                         abstain = true;
                     }
@@ -1452,6 +1647,16 @@ pub fn cart_search_long_prompt(
             abstained: true,
             mode_name: "abstained_wrapper_only",
             stop_reason: "abstained_wrapper_only",
+            ..Default::default()
+        };
+        return Ok((out, String::new()));
+    }
+
+    if is_conversational_ack_or_selection(&foc) {
+        let out = EgbSearchRes {
+            abstained: true,
+            mode_name: "abstained_conversational_ack",
+            stop_reason: "abstained_conversational_ack",
             ..Default::default()
         };
         return Ok((out, String::new()));
@@ -1824,16 +2029,7 @@ pub fn search_personal_layer(
     }
 
     let keep = if mres.used_neural {
-        let bg_base = if me_cart.n_slots() < 8 {
-            (0.78 * mres.cos_bg_mean).min(0.28)
-        } else {
-            0.78 * mres.cos_bg_mean
-        };
-        let exc: Vec<f32> = mres.scores[..mres.n]
-            .iter()
-            .map(|&s| (s - bg_base).max(0.0))
-            .collect();
-        select_neural_elbow_k(&exc, elbow_ratio, cap_k)
+        select_neural_hits_k(&mres, me_cart.n_slots(), elbow_ratio, cap_k)
     } else {
         select_elbow_k(
             &mres.scores[..mres.n],
@@ -2543,16 +2739,7 @@ pub fn cmd_enrich_adaptive(
     } else if top_k_mode > 0 {
         hres.n.min(max_k)
     } else if hres.used_neural {
-        let bg_base = if cart.n_slots() < 8 {
-            (0.78 * hres.cos_bg_mean).min(0.28)
-        } else {
-            0.78 * hres.cos_bg_mean
-        };
-        let exc: Vec<f32> = hres.scores[..hres.n]
-            .iter()
-            .map(|&s| (s - bg_base).max(0.0))
-            .collect();
-        select_neural_elbow_k(&exc, elbow_ratio, ADAPTIVE_MAX_K)
+        select_neural_hits_k(&hres, cart.n_slots(), elbow_ratio, ADAPTIVE_MAX_K)
     } else {
         select_elbow_k(
             &hres.scores[..hres.n],

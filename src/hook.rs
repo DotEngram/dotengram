@@ -24,7 +24,7 @@ use crate::norm::MAX_PROMPT_BYTES;
 use crate::os::{home_dir, now_epoch, now_ms, write_atomic_durable};
 use crate::retrieval::{
     cart_search_long_prompt, merge_dual_hits, search_personal_layer, select_elbow_k,
-    select_neural_elbow_k, DualHit, EgbSearchRes, ADAPTIVE_MAX_K, DEFAULT_ELBOW_RAT,
+    select_neural_hits_k, DualHit, EgbSearchRes, ADAPTIVE_MAX_K, DEFAULT_ELBOW_RAT,
     MAX_TOKENS_HARD, MULTIHOP_MAX_OUT,
 };
 use crate::security::{sanitize_bundle, sanitize_text};
@@ -718,16 +718,7 @@ pub fn cmd_hook_ex(
                 let keep1 = if hres.n == 0 {
                     0
                 } else if hres.used_neural {
-                    let bg_base = if cart.n_slots() < 8 {
-                        (0.78 * hres.cos_bg_mean).min(0.28)
-                    } else {
-                        0.78 * hres.cos_bg_mean
-                    };
-                    let exc: Vec<f32> = hres.scores[..hres.n]
-                        .iter()
-                        .map(|&s| (s - bg_base).max(0.0))
-                        .collect();
-                    select_neural_elbow_k(&exc, DEFAULT_ELBOW_RAT, ADAPTIVE_MAX_K)
+                    select_neural_hits_k(&hres, cart.n_slots(), DEFAULT_ELBOW_RAT, ADAPTIVE_MAX_K)
                 } else {
                     select_elbow_k(
                         &hres.scores[..hres.n],
@@ -796,30 +787,32 @@ pub fn cmd_hook_ex(
         tot_toks = 0;
     }
 
-    let focus_q = if !best_win.is_empty() {
-        best_win.as_str()
-    } else {
-        san.as_str()
-    };
+    let (wi_unwrapped, _, wi_had_utag, wi_empty) = crate::norm::prompt_strip_wrappers(&san);
+    let wi_text = if wi_empty { "" } else { wi_unwrapped.as_str() };
 
     let search_bm = alt_bm.as_ref().or(hook_bm.as_ref());
     let search_model_path = alt_model_path.as_deref().or(model_path.as_deref());
 
     // 3-Band Neural Write-Intent using already-loaded model + sibling `.wi.bin`
     // + Guarded compound-prompt span extraction (0 extra encodes on normal turns, <= 4 max).
-    // Strictly skip Write-Intent on oversized prompts (>1,200 B) or raw multi-line logs/code pastes
-    // so short retrieval windows inside a pasted log never trigger false nudges.
+    // Strictly skip Write-Intent on long prompts (>600 B, e.g. pasted reviews/task delegations)
+    // or raw multi-line logs/code pastes, and evaluate WI on the full unwrapped prompt (`wi_text`)
+    // rather than a mid-sentence retrieval window so surrounding framing is never stripped.
     let mut wir = WriteIntentResult::default();
     let mut save_candidate_text: Option<String> = None;
     let mut save_from_compound = false;
-    let wi_eligible = original_plen <= 1200 && !is_log_or_code_prompt(&san);
+    let wi_eligible = !wi_text.is_empty()
+        && (original_plen <= 600 || wi_had_utag)
+        && wi_text.len() <= 600
+        && !is_log_or_code_prompt(wi_text);
     if plen >= 3 && !br.blocked && wi_eligible {
-        let wi_bm = if hres.has_qvec {
+        let reuse_search_qvec = hres.has_qvec && best_win == wi_text;
+        let wi_bm = if reuse_search_qvec {
             search_bm
         } else {
             hook_bm.as_ref()
         };
-        let wi_mp = if hres.has_qvec {
+        let wi_mp = if reuse_search_qvec {
             search_model_path
         } else {
             model_path.as_deref()
@@ -835,15 +828,15 @@ pub fn cmd_hook_ex(
         let mut has_wi_qv = false;
         if let Some(ref wh) = wi_head {
             if wh.enabled
-                && focus_q.len() >= 10
-                && focus_q.len() <= 1200
-                && !ends_with_qmark(focus_q)
+                && wi_text.len() >= 10
+                && wi_text.len() <= 600
+                && !ends_with_qmark(wi_text)
             {
-                if hres.has_qvec {
+                if reuse_search_qvec {
                     wi_qbuf = hres.qvec;
                     has_wi_qv = true;
                 } else if let Some(bm) = wi_bm {
-                    if let Some(qb) = encode_wi_qvec(bm, focus_q) {
+                    if let Some(qb) = encode_wi_qvec(bm, wi_text) {
                         wi_qbuf = qb;
                         has_wi_qv = true;
                     }
@@ -851,7 +844,7 @@ pub fn cmd_hook_ex(
             }
         }
         wir = write_intent_eval(
-            focus_q,
+            wi_text,
             true,
             if has_wi_qv { Some(&wi_qbuf) } else { None },
             wi_head.as_ref(),
@@ -859,7 +852,7 @@ pub fn cmd_hook_ex(
 
         // Guarded compound-prompt span extraction (Mode A dilution rescue + Mode B prefix cleanup)
         if let (Some(wh), Some(bm)) = (wi_head.as_ref(), wi_bm) {
-            if has_wi_qv && wh.enabled && wh.is_3class && plen <= 600 {
+            if has_wi_qv && wh.enabled && wh.is_3class && wi_text.len() <= 600 {
                 let full_probs = wh.probs_3class(&wi_qbuf);
                 if let Some(comp) =
                     evaluate_compound_wi(&clean_prompt, full_probs, wh, |span_txt| {

@@ -5235,3 +5235,271 @@ fn test_polish_prompt_apply_validators_undo_mcp_and_semicolon_fix() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_live_dogfood_precision_three_fixes() {
+    use dotengram::retrieval::{
+        is_conversational_ack_or_selection, select_neural_hits_k, EgbSearchRes, ADAPTIVE_MAX_K,
+        DEFAULT_ELBOW_RAT,
+    };
+    use dotengram::wi::is_oneoff_url_inspection;
+
+    // 1. Unit checks: short conversational confirmations/selections vs short real queries
+    for ack in [
+        "Do option one. Yeah",
+        "Sounds good, go ahead",
+        "Option 2 please",
+        "Yes, do that",
+        "Go with option one, yeah",
+        "LGTM, ship it",
+    ] {
+        assert!(
+            is_conversational_ack_or_selection(ack),
+            "expected conversational ack/selection to abstain: {ack}"
+        );
+    }
+    for real_q in [
+        "Which package manager?",
+        "How do I build?",
+        "Deployment command?",
+        "Use pnpm",
+        "Run pytest",
+        "Go ahead and deploy",
+        "What is option 1?",
+    ] {
+        assert!(
+            !is_conversational_ack_or_selection(real_q),
+            "real query must NOT be treated as conversational ack: {real_q}"
+        );
+    }
+
+    // 2. Unit checks: calibrated secondary-hit selector prunes tangential low-z bleed while keeping multi-rule peers
+    let mut bleed_res = EgbSearchRes {
+        n: 3,
+        used_neural: true,
+        cos_bg_mean: 0.38,
+        cos_bg_std: 0.06,
+        mode_name: "egb2_hybrid",
+        qvec_is_egb2: true,
+        ..Default::default()
+    };
+    bleed_res.scores[0] = 0.56;
+    bleed_res.scores[1] = 0.49;
+    bleed_res.scores[2] = 0.44;
+    bleed_res.cos_vals[0] = 0.64; // c-mu=0.26, z=4.33 (strong top-1)
+    bleed_res.cos_vals[1] = 0.47; // c-mu=0.09, z=1.50 (tangential bleed boosted lexically)
+    bleed_res.cos_vals[2] = 0.44;
+    assert_eq!(
+        select_neural_hits_k(&bleed_res, 111, DEFAULT_ELBOW_RAT, ADAPTIVE_MAX_K),
+        1,
+        "tangential low-z secondary bleed must be pruned"
+    );
+
+    let mut multi_res = EgbSearchRes {
+        n: 3,
+        used_neural: true,
+        cos_bg_mean: 0.38,
+        cos_bg_std: 0.06,
+        mode_name: "egb2_hybrid",
+        qvec_is_egb2: true,
+        ..Default::default()
+    };
+    multi_res.scores[0] = 0.56;
+    multi_res.scores[1] = 0.54;
+    multi_res.scores[2] = 0.42;
+    multi_res.cos_vals[0] = 0.62; // c-mu=0.24, z=4.00
+    multi_res.cos_vals[1] = 0.59; // c-mu=0.21, z=3.50 (genuine second gold rule)
+    multi_res.cos_vals[2] = 0.45; // c-mu=0.07, z=1.17 (noise)
+    assert_eq!(
+        select_neural_hits_k(&multi_res, 111, DEFAULT_ELBOW_RAT, ADAPTIVE_MAX_K),
+        2,
+        "genuine multi-rule secondary hit must be kept while 3rd noise slot is pruned"
+    );
+
+    // 3. Unit checks: one-off URL inspection vs genuine URL bookmarks & standing rules
+    for inspect in [
+        "https://github.com/gentleman-programming/engram\n\ncheck this competitor",
+        "look at this repo: https://github.com/org/repo",
+        "review this pr https://github.com/org/repo/pull/42",
+        "summarize this url https://example.com/article",
+        "https://example.com/docs\n\nwhat does this repo do?",
+    ] {
+        assert!(
+            is_oneoff_url_inspection(inspect),
+            "expected one-off URL inspection to be suppressed: {inspect}"
+        );
+    }
+    for durable in [
+        "https://github.com/gentleman-programming/engram\n\nsave this link for later",
+        "bookmark this repo: https://github.com/org/repo",
+        "always use https://staging.example.com/api as our staging api",
+        "from now on download releases from https://releases.example.com",
+    ] {
+        assert!(
+            !is_oneoff_url_inspection(durable),
+            "genuine URL bookmark/standing rule must NOT be suppressed: {durable}"
+        );
+    }
+
+    // 4. End-to-end hook tests across BOTH engram-1 and engram-1-multilingual (when installed)
+    for (env_k, mfile) in [
+        ("DOTENGRAM_TEST_MODEL_EN", "engram-1.engram.model"),
+        ("DOTENGRAM_TEST_MODEL_ML", "engram-1-multilingual.engram.model"),
+    ] {
+        let Some(mp) = resolve_test_model(env_k, mfile) else {
+            continue;
+        };
+        let Some(wip) = find_sibling_wi_head(&mp) else {
+            continue;
+        };
+        let dir = temp_dir(&format!("live3_{env_k}"));
+        let home = dir.join("home");
+        let mdir = home.join(".dotengram/models");
+        let repo = dir.join("repo");
+        fs::create_dir_all(&mdir).unwrap();
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join(".dotengram")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&mp, mdir.join(mfile)).unwrap();
+            std::os::unix::fs::symlink(&wip, mdir.join(wip.file_name().unwrap())).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            fs::copy(&mp, mdir.join(mfile)).unwrap();
+            fs::copy(&wip, mdir.join(wip.file_name().unwrap())).unwrap();
+        }
+
+        let jsonl = repo.join(".dotengram/blocks.jsonl");
+        let cart = repo.join(".dotengram/project.dotengram");
+        let mut seed = String::new();
+        for (k, t) in [
+            ("voice_a100", "Yeah, an A 100 is so unlikely, but the quan free embedding seems nice. Um, Yeah, use that. It's only one model, stop planning for the 2nd release."),
+            ("sameer_x", "Market research & launch reply target — Sameer Nawaz (@syd_sameer): Asked 'how are you all moving context between claude code and codex?' Pain points: manual handoff feels clunky, agents need nudging to save."),
+            ("colab_inv", "INVARIANT: Remote Colab GPU runs must use atomic <=15-minute stages, download and verify every artifact to KingstonSSD immediately, and run an isolated 15-minute watchdog subagent."),
+            ("pkg_mgr", "Always use pnpm instead of npm for all JavaScript packages in this repository."),
+            ("build_cmd", "Run `cargo build --release` to build the optimized Rust binary."),
+            ("deploy_cmd", "Production deployment command is `flyctl deploy --strategy bluegreen` after CI is green."),
+        ] {
+            seed.push_str(&serde_json::json!({"key": k, "text": t, "alive": 1, "version": 1}).to_string());
+            seed.push('\n');
+        }
+        // Pad to >= 32 slots to exercise the calibrated n_elig >= 32 regime
+        for i in 0..30 {
+            seed.push_str(
+                &serde_json::json!({
+                    "key": format!("filler_{i:02}"),
+                    "text": format!("Internal subsystem module_{i:02} runs health checks every {} seconds on shard_{i:02}.", (i + 1) * 10),
+                    "alive": 1,
+                    "version": 1
+                })
+                .to_string(),
+            );
+            seed.push('\n');
+        }
+        fs::write(&jsonl, &seed).unwrap();
+        assert!(Command::new(bin_path())
+            .args([
+                "compile",
+                jsonl.to_str().unwrap(),
+                cart.to_str().unwrap(),
+                "--model",
+                mp.to_str().unwrap(),
+                "--kvec-q8",
+            ])
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .status()
+            .unwrap()
+            .success());
+
+        let run_hook = |prompt: &str, auto_save: bool| -> serde_json::Value {
+            let payload = serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "cwd": repo.to_str().unwrap(),
+                "prompt": prompt
+            });
+            let mut ch = Command::new(bin_path())
+                .args([
+                    "hook",
+                    "--cart",
+                    cart.to_str().unwrap(),
+                    "--jsonl",
+                    jsonl.to_str().unwrap(),
+                    "--model",
+                    mp.to_str().unwrap(),
+                ])
+                .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                .env("DOTENGRAM_HANDOFF", "0")
+                .env("DOTENGRAM_AUTO_SAVE", if auto_save { "1" } else { "0" })
+                .env("DOTENGRAM_DISPLAY", "expanded")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            ch.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+            let out = ch.wait_with_output().unwrap();
+            assert!(out.status.success());
+            serde_json::from_slice(&out.stdout).unwrap()
+        };
+
+        // 4a. Short conversational acks stay completely silent (0 recall, 0 nudge)
+        for ack in ["Do option one. Yeah", "Sounds good, go ahead", "Option 2 please", "Yes, do that"] {
+            let v = run_hook(ack, false);
+            assert!(v.as_object().unwrap().is_empty(), "[{mfile}] ack must stay silent: '{ack}' -> {v}");
+        }
+
+        // 4b. Short real queries still recall accurately
+        for (q, expect) in [
+            ("Which package manager?", "pnpm"),
+            ("How do I build?", "cargo build --release"),
+            ("Deployment command?", "flyctl deploy"),
+        ] {
+            let v = run_hook(q, false);
+            let ctx = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+            assert!(ctx.contains(expect), "[{mfile}] short real query '{q}' missed '{expect}': {v}");
+        }
+
+        // 4c. Long pasted review & task delegation mentioning Codex/Claude Code in passing stay silent (0 recall, 0 nudge)
+        for long_incidental in [
+            "Approve a minimal hotfix now to clean up the release pipeline and verify all CI checks pass. The reviewer noted that while Codex and Claude Code both support MCP servers and hooks, our immediate priority is fixing the cartridge extension mismatch, running cargo test --release, and ensuring the Homebrew formula SHA matches the tarball before tagging a patch release.",
+            "Investigate and fix the live dogfood issues in the Rust engine. Specifically check why hooks still invoke the legacy binary, audit secondary recall bleed when prompts mention Codex or Claude Code in passing during long task handoffs or pasted code reviews, and make sure one-off URL inspection prompts do not trigger false Memory Nudges. Run all benchmarks and tests on both models before reporting back.",
+        ] {
+            let v = run_hook(long_incidental, false);
+            let ctx = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+            assert!(
+                !ctx.contains("Sameer Nawaz") && !ctx.contains("Memory Nudge"),
+                "[{mfile}] long incidental prompt leaked recall or nudge: {v}"
+            );
+        }
+
+        // 4d. One-off URL inspection stays silent (0 nudge, 0 auto-save), while URL bookmark & standing rule trigger!
+        let before_lines = fs::read_to_string(&jsonl).unwrap().lines().count();
+        let v_url_check = run_hook("https://github.com/Gentleman-Programming/engram\n\ncheck this competitor", true);
+        let check_ctx = v_url_check["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+        assert!(
+            !check_ctx.contains("Memory Nudge") && !check_ctx.contains("already saved"),
+            "[{mfile}] one-off URL inspection must not nudge or save: {v_url_check}"
+        );
+        assert_eq!(
+            fs::read_to_string(&jsonl).unwrap().lines().count(),
+            before_lines,
+            "[{mfile}] one-off URL inspection must not write to blocks.jsonl"
+        );
+
+        for durable_url in [
+            "https://github.com/Gentleman-Programming/engram\n\nsave this link for later",
+            "Always use https://staging-api.example.com/v2 as our staging API endpoint.",
+        ] {
+            let v_dur = run_hook(durable_url, false);
+            let dur_ctx = v_dur["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+            assert!(
+                dur_ctx.contains("Memory Nudge"),
+                "[{mfile}] durable URL prompt must trigger write-intent: '{durable_url}' -> {v_dur}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
