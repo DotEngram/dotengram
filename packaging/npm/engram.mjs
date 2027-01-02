@@ -1,5 +1,5 @@
 /**
- * Zero-Dependency Node.js ES Module Wrapper + Live Stdio JSON-RPC 2.0 MCP Client for `.engram`.
+ * Zero-Dependency Node.js ES Module Wrapper + Live Stdio JSON-RPC 2.0 MCP Client for `.dotengram`.
  *
  * Requires Node.js >= 18. Apache-2.0 License — zero npm packages.
  */

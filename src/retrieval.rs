@@ -1731,7 +1731,7 @@ pub fn cart_search_long_prompt(
 }
 
 // =========================================================================
-// Dual-layer personal (`~/.dotengram/me.engram`) + project retrieval helpers
+// Dual-layer personal (`~/.dotengram/me.dotengram`) + project retrieval helpers
 // =========================================================================
 
 #[derive(Debug, Clone)]
@@ -1752,8 +1752,8 @@ pub fn same_canonical_path(a: &Path, b: &Path) -> bool {
         .is_some_and(|(ca, cb)| ca == cb)
 }
 
-/// Query `~/.dotengram/me.engram` when it exists and is distinct from `primary_cart_path`.
-/// Handles MDL1 model mismatches gracefully (auto-recompiling `me.engram` when `allow_recompile`
+/// Query `~/.dotengram/me.dotengram` when it exists and is distinct from `primary_cart_path`.
+/// Handles MDL1 model mismatches gracefully (auto-recompiling `me.dotengram` when `allow_recompile`
 /// is true, or loading a matching installed model / falling back to lexical search).
 #[allow(clippy::too_many_arguments)]
 pub fn search_personal_layer(
@@ -1867,7 +1867,7 @@ pub fn search_personal_layer(
     (true, out)
 }
 
-/// Merge primary (project/mounted) hits with personal (`me.engram`) hits.
+/// Merge primary (project/mounted) hits with personal (`me.dotengram`) hits.
 /// Deduplicates by text and exact key (project rules win on exact key match)
 /// while enforcing `max_out` and the token budget `max_tokens`.
 pub fn merge_dual_hits(
@@ -2031,7 +2031,7 @@ pub fn cmd_enrich(
         }
     }
 
-    // Sibling *.engram auto-discovery inside `.dotengram/`
+    // Sibling *.dotengram (and legacy *.engram) auto-discovery inside `.dotengram/`
     let mut n_extra_loaded = 0usize;
     let mut n_extra_rejected = 0usize;
     if let (Some(parent), Some(base_name)) = (cart_path.parent(), cart_path.file_name()) {
@@ -2045,7 +2045,11 @@ pub fn cmd_enrich(
                         p.file_name() != Some(base_name)
                             && p.file_name()
                                 .and_then(|s| s.to_str())
-                                .is_some_and(|n| !n.starts_with('.') && n.to_ascii_lowercase().ends_with(".engram"))
+                                .is_some_and(|n| {
+                                    let low = n.to_ascii_lowercase();
+                                    !n.starts_with('.')
+                                        && (low.ends_with(".dotengram") || low.ends_with(".engram"))
+                                })
                             && is_regular_nosymlink(p)
                     })
                     .collect();
@@ -2098,7 +2102,7 @@ pub fn cmd_enrich(
         }
     }
 
-    // Dual-layer `$HOME/.dotengram/me.engram` auto-stacking (neural/lexical parity + deduplication)
+    // Dual-layer `$HOME/.dotengram/me.dotengram` auto-stacking (neural/lexical parity + deduplication)
     let (me_stacked, personal_hits) = search_personal_layer(
         cart_path,
         loaded_bm.as_ref(),

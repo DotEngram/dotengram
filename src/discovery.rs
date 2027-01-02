@@ -194,7 +194,7 @@ pub fn common_repo_root(dir: &Path) -> io::Result<PathBuf> {
 }
 
 /// Returns `true` if `~/.dotengram/registry.json` already has an explicit mount for `dir`
-/// pointing to `dir/.dotengram/project.engram` or `dir/.dotengram/blocks.jsonl`.
+/// pointing to `dir/.dotengram/project.dotengram`, legacy `dir/.dotengram/project.engram`, or `dir/.dotengram/blocks.jsonl`.
 pub fn is_local_engram_mounted(dir: &Path) -> bool {
     let Ok(entries) = registry() else {
         return false;
@@ -206,7 +206,8 @@ pub fn is_local_engram_mounted(dir: &Path) -> bool {
         root(&dir_canon).ok(),
         Some(dir_canon.clone()),
     ];
-    let local_cart = dir_canon.join(".dotengram/project.engram").canonicalize().ok();
+    let local_cart = dir_canon.join(".dotengram/project.dotengram").canonicalize().ok();
+    let local_legacy_cart = dir_canon.join(".dotengram/project.engram").canonicalize().ok();
     let local_jsonl = dir_canon.join(".dotengram/blocks.jsonl").canonicalize().ok();
 
     for cand in key_candidates.into_iter().flatten() {
@@ -221,7 +222,9 @@ pub fn is_local_engram_mounted(dir: &Path) -> bool {
             .get("source")
             .and_then(|v| v.as_str())
             .and_then(|s| Path::new(s).canonicalize().ok());
-        if local_cart.is_some() && entry_cart == local_cart {
+        if (local_cart.is_some() && entry_cart == local_cart)
+            || (local_legacy_cart.is_some() && entry_cart == local_legacy_cart)
+        {
             return true;
         }
         if local_jsonl.is_some() && entry_src == local_jsonl {
@@ -236,7 +239,16 @@ fn project_cart_for_root(base: &Path, repo_root: &Path) -> PathBuf {
         "{:x}",
         Sha256::digest(repo_root.as_os_str().as_encoded_bytes())
     );
-    base.join("projects").join(id).join("project.engram")
+    let dir = base.join("projects").join(id);
+    let primary = dir.join("project.dotengram");
+    if primary.is_file() {
+        return primary;
+    }
+    let legacy = dir.join("project.engram");
+    if legacy.is_file() {
+        return legacy;
+    }
+    primary
 }
 
 fn root(dir: &Path) -> io::Result<PathBuf> {
@@ -282,7 +294,7 @@ pub fn init_personal() -> io::Result<()> {
     let base = state()?;
     fs::create_dir_all(&base)?;
     let _lock = FileLock::open(&base.join("personal.lock"), true, false)?;
-    let cart = base.join("me.engram");
+    let cart = base.join("me.dotengram");
     if cart.exists() {
         return Cartridge::load_file(&cart)
             .map(|_| ())
@@ -316,7 +328,10 @@ pub fn resolve(dir: &Path, explicit: Option<&Path>) -> io::Result<Location> {
             .filter(|x| !x.is_empty())
             .map(PathBuf::from)
     }) {
-        let name = if cart.file_name().is_some_and(|n| n == "me.engram") {
+        let name = if cart
+            .file_name()
+            .is_some_and(|n| n == "me.dotengram" || n == "me.engram")
+        {
             "me.jsonl"
         } else {
             "blocks.jsonl"
@@ -357,9 +372,14 @@ pub fn resolve(dir: &Path, explicit: Option<&Path>) -> io::Result<Location> {
                 project,
             });
         }
-        let path = ancestor.join(".dotengram/project.engram");
+        let path = ancestor.join(".dotengram/project.dotengram");
         if candidate.is_none() && path.is_file() {
             candidate = Some(path);
+        } else if candidate.is_none() {
+            let legacy = ancestor.join(".dotengram/project.engram");
+            if legacy.is_file() {
+                candidate = Some(legacy);
+            }
         }
         if ancestor == co_root && co_root.join(".git").exists() {
             break;
@@ -398,8 +418,21 @@ pub fn resolve(dir: &Path, explicit: Option<&Path>) -> io::Result<Location> {
             project,
         });
     }
+    let me_cart = {
+        let primary = base.join("me.dotengram");
+        if primary.is_file() {
+            primary
+        } else {
+            let legacy = base.join("me.engram");
+            if legacy.is_file() {
+                legacy
+            } else {
+                primary
+            }
+        }
+    };
     Ok(Location {
-        cart: base.join("me.engram"),
+        cart: me_cart,
         source: Some(base.join("me.jsonl")),
         kind: "personal",
         candidate,

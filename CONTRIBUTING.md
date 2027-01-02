@@ -1,6 +1,6 @@
 # Contributing to DotEngram (`dotengram`)
 
-Thank you for helping keep **`.engram`** fast, portable, and rock-solid!
+Thank you for helping keep **`.dotengram`** fast, portable, and rock-solid!
 
 - **Website:** [https://dotengram.com](https://dotengram.com)
 - **Repository:** [https://github.com/DotEngram/dotengram](https://github.com/DotEngram/dotengram)

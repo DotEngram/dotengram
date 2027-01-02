@@ -31,4 +31,4 @@ Options:
 - **Answerable queries (113):** pass only if **all** required gold rules are returned and **zero** expired, future, superseded, or out-of-scope rules appear. Extra eligible rules are allowed for recall and tracked separately under **Exact (132)**. The `First 500 rules` baseline is scored generously on evidence presence alone.
 - **Must-abstain queries (19):** pass only when the system returns **nothing** (`0` rules).
 - **Multi-hop chains (`W4.24`–`W4.27`):** evaluated with `--hops adaptive --max-hops 6`, matching the published protocol.
-- **Isolation:** `run.py` runs `dotengram` with a clean temporary `HOME` and `DOTENGRAM_HANDOFF=0` so personal `~/.dotengram/me.engram` rules never contaminate benchmark numbers.
+- **Isolation:** `run.py` runs `dotengram` with a clean temporary `HOME` and `DOTENGRAM_HANDOFF=0` so personal `~/.dotengram/me.dotengram` rules never contaminate benchmark numbers.

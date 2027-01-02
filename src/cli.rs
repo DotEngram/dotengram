@@ -28,42 +28,42 @@ fn has_suffix_ci(s: &str, suf: &str) -> bool {
 
 fn print_usage(prog: &str) {
     eprintln!(
-        "engram {} \u{2014} Swappable Memory Cartridges for Any AI Agent (Pure Rust)\n\
+        "dotengram {} \u{2014} Swappable Memory Cartridges for Any AI Agent (Pure Rust)\n\
 Usage:\n\
   {p} connect [--custom] [--yes] [--no-hooks] [--with-handoff] [--no-auto-save] [--english|--multilingual|--no-model]\n\
   {p} disconnect\n\
-  {p} mount <cart.engram> [--jsonl <source.jsonl>]\n\
+  {p} mount <cart.dotengram> [--jsonl <source.jsonl>]\n\
   {p} setup [repo_dir] [--dry-run] [--json] [--trust-existing]\n\
   {p} init [repo_dir]\n\
-  {p} map <repo_dir> [out_blocks.jsonl] [--changed-files <f1,f2>] [--compile <cart.engram>]\n\
+  {p} map <repo_dir> [out_blocks.jsonl] [--changed-files <f1,f2>] [--compile <cart.dotengram>]\n\
   {p} scan <repo_dir> [out_blocks.jsonl]\n\
   {p} import <path> [out_blocks.jsonl] [--scope <t1,t2>] [--valid-from <d>] [--valid-until <d>]\n\
-  {p} compile <blocks.jsonl> <out.engram> [--model <m.engram.model>] [--proj-dim <0|256>] [--kvec-q8] [--kvec-cache <path>] [--genswap <dir> <prefix>]\n\
-  {p} enrich|search <cart.engram> \"<prompt>\" [dir_scope] [branch] [--model <m>] [--adaptive-k] [--hops <adaptive|N>] [--write-intent] [--as-of <d>] [--scope <t1,t2>] [--org <org> --repo <repo>] [--carts <c1,c2>]\n\
-  {p} hook [--cart <cart.engram>] [--jsonl <blocks.jsonl>] [--model <m.engram.model>] [--agent <name>]\n\
-  {p} remember <blocks.jsonl> <key> \"<text>\" [--valid-from <d>] [--valid-until <d>] [--scope <t1,t2>] [--cart <out.engram>]\n\
-  {p} forget <cart.engram> <slot_id>  |  {p} forget <blocks.jsonl> [cart.engram] --key <key>\n\
-  {p} undo [repo_dir] [--cart <cart.engram>] [--jsonl <blocks.jsonl>] [--dry-run] [--json]\n\
+  {p} compile <blocks.jsonl> <out.dotengram> [--model <m.engram.model>] [--proj-dim <0|256>] [--kvec-q8] [--kvec-cache <path>] [--genswap <dir> <prefix>]\n\
+  {p} enrich|search <cart.dotengram> \"<prompt>\" [dir_scope] [branch] [--model <m>] [--adaptive-k] [--hops <adaptive|N>] [--write-intent] [--as-of <d>] [--scope <t1,t2>] [--org <org> --repo <repo>] [--carts <c1,c2>]\n\
+  {p} hook [--cart <cart.dotengram>] [--jsonl <blocks.jsonl>] [--model <m.engram.model>] [--agent <name>]\n\
+  {p} remember <blocks.jsonl> <key> \"<text>\" [--valid-from <d>] [--valid-until <d>] [--scope <t1,t2>] [--cart <out.dotengram>]\n\
+  {p} forget <cart.dotengram> <slot_id>  |  {p} forget <blocks.jsonl> [cart.dotengram] --key <key>\n\
+  {p} undo [repo_dir] [--cart <cart.dotengram>] [--jsonl <blocks.jsonl>] [--dry-run] [--json]\n\
   {p} polish [repo_dir] [--prompt|--apply <patch.json|->] [--all] [--personal] [--dry-run] [--yes] [--json]\n\
   {p} fleet-forget --root <dir> --id <pattern> --sign-key <sk> --cert-out <cert.json>\n\
-  {p} inspect <cart.engram> [--json] [--as-of <d>] [--pubkey <pub.key>]\n\
+  {p} inspect <cart.dotengram> [--json] [--as-of <d>] [--pubkey <pub.key>]\n\
   {p} diff <old> <new> [--json] [--as-of <d>]\n\
-  {p} export <cart.engram> [--format jsonl|markdown] [--out <path>] [--as-of <d>] [--scope <t1,t2>]\n\
-  {p} merge <left.engram> <right.engram> --out <merged.engram> [--strategy newer|left|right] [--json]\n\
+  {p} export <cart.dotengram> [--format jsonl|markdown] [--out <path>] [--as-of <d>] [--scope <t1,t2>]\n\
+  {p} merge <left.dotengram> <right.dotengram> --out <merged.dotengram> [--strategy newer|left|right] [--json]\n\
   {p} save [slot] [--dir <repo>] [--goal \"...\"] [--active \"...\"]\n\
   {p} resume [slot] [--dir <repo>] [--json]\n\
-  {p} handoff <enable|disable|status>  |  {p} handoff <blocks.jsonl> <cart.engram> [--goal \"...\"] [--active \"...\"] [--out HANDOFF.md]\n\
+  {p} handoff <enable|disable|status>  |  {p} handoff <blocks.jsonl> <cart.dotengram> [--goal \"...\"] [--active \"...\"] [--out HANDOFF.md]\n\
   {p} auto-save <enable|disable|status>\n\
-  {p} hygiene <blocks.jsonl> [cart.engram] [--repo <dir>] [--dry-run] [--auto] [--archive-days N] [--restore <key>]\n\
-  {p} doctor [repo_dir] [--cart <cart.engram>] [--jsonl <blocks.jsonl>] [--json] [--fix]\n\
-  {p} status <blocks.jsonl> [cart.engram] [--as-of <d>] [--pubkey <pub.key>]\n\
+  {p} hygiene <blocks.jsonl> [cart.dotengram] [--repo <dir>] [--dry-run] [--auto] [--archive-days N] [--restore <key>]\n\
+  {p} doctor [repo_dir] [--cart <cart.dotengram>] [--jsonl <blocks.jsonl>] [--json] [--fix]\n\
+  {p} status <blocks.jsonl> [cart.dotengram] [--as-of <d>] [--pubkey <pub.key>]\n\
   {p} list <blocks.jsonl> [--scope <t1,t2>] [--as-of <d>] [--all] [--limit <N>]\n\
   {p} audit-verify <audit.jsonl>\n\
   {p} model <list|info|verify|pull|use> ...\n\
   {p} keygen <priv.key> <pub.key>  |  sign <cart> <priv> [sig]  |  verify <cart> <pub> [sig]\n\
-  {p} mcp [<blocks.jsonl> [cart.engram]] [--model <m.engram.model>]\n\
+  {p} mcp [<blocks.jsonl> [cart.dotengram]] [--model <m.engram.model>]\n\
   {p} embed <model> \"<text>\"  |  embed-batch <model> <tsv>  |  wi-eval <head.bin> <scale> \"<prompt>\"\n\
-  {p} ci-check <blocks.jsonl>  |  compact <blocks.jsonl> <cart.engram>  |  gc [dir]  |  genswap <dir> <prefix> <cart>  |  norm \"<text>\"\n\
+  {p} ci-check <blocks.jsonl>  |  compact <blocks.jsonl> <cart.dotengram>  |  gc [dir]  |  genswap <dir> <prefix> <cart>  |  norm \"<text>\"\n\
   {p} security-selftest  |  ed25519-selftest  |  audit-selftest  |  version | --version | --help",
         ENGRAM_VERSION_STR,
         p = prog
@@ -586,7 +586,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             let mut key_s: Option<String> = None;
             let mut text_s: Option<String> = None;
             let mut cart_s: Option<String> = if shorthand {
-                Some(".dotengram/project.engram".to_string())
+                Some(".dotengram/project.dotengram".to_string())
             } else {
                 None
             };
@@ -660,7 +660,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
             if flag_mode {
                 for p in pos_args {
-                    if cart_s.is_none() && has_suffix_ci(p, ".engram") {
+                    if cart_s.is_none() && (has_suffix_ci(p, ".dotengram") || has_suffix_ci(p, ".engram")) {
                         cart_s = Some(p.to_string());
                     } else {
                         println!(
@@ -675,7 +675,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                     println!("{{\"cmd\":\"remember\",\"ok\":false,\"error\":\"missing_key_or_text\"}}");
                     return 2;
                 }
-                if has_suffix_ci(pos_args[0], ".engram") {
+                if has_suffix_ci(pos_args[0], ".dotengram") || has_suffix_ci(pos_args[0], ".engram") {
                     println!("{{\"cmd\":\"remember\",\"ok\":false,\"error\":\"cart_path_in_key_slot\"}}");
                     return 2;
                 }
@@ -883,7 +883,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                     }
                     "-h" | "--help" => {
                         println!(
-                            "Usage: {prog} undo [repo_dir] [--cart <cart.engram>] [--jsonl <blocks.jsonl>] [--dry-run] [--json]\n\
+                            "Usage: {prog} undo [repo_dir] [--cart <cart.dotengram>] [--jsonl <blocks.jsonl>] [--dry-run] [--json]\n\
                              Undo the most recent memory save or superseding update for this repo or personal memory."
                         );
                         return 0;
@@ -1303,7 +1303,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 }
             }
             if args.len() < 4 {
-                eprintln!("Usage: dotengram handoff <enable|disable|status>  |  dotengram handoff <blocks.jsonl> <cart.engram> [--goal \"...\"] [--active \"...\"] [--out HANDOFF.md]");
+                eprintln!("Usage: dotengram handoff <enable|disable|status>  |  dotengram handoff <blocks.jsonl> <cart.dotengram> [--goal \"...\"] [--active \"...\"] [--out HANDOFF.md]");
                 return 1;
             }
             let jp = Path::new(&args[2]);

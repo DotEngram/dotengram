@@ -862,7 +862,20 @@ fn resolve_polish_target(
             return Err("could not determine home directory".to_string());
         };
         let base = home.join(".dotengram");
-        return Ok((base.join("me.jsonl"), Some(base.join("me.engram"))));
+        let me_c = {
+            let primary = base.join("me.dotengram");
+            if primary.is_file() {
+                primary
+            } else {
+                let legacy = base.join("me.engram");
+                if legacy.is_file() {
+                    legacy
+                } else {
+                    primary
+                }
+            }
+        };
+        return Ok((base.join("me.jsonl"), Some(me_c)));
     }
     if let Some(j) = jsonl_opt {
         return Ok((j.to_path_buf(), cart_opt.map(Path::to_path_buf)));

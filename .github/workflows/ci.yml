@@ -33,44 +33,44 @@ jobs:
           mkdir -p _ci_u3/fleet/repo_a/.dotengram
           ./dotengram keygen _ci_u3/org.priv _ci_u3/org.pub
           ./dotengram remember _ci_u3/org.jsonl org_tls "Org mandate: TLS 1.3 strictly required for all API traffic"
-          ./dotengram compile _ci_u3/org.jsonl _ci_u3/org.engram
-          ./dotengram sign _ci_u3/org.engram _ci_u3/org.priv
-          ./dotengram verify _ci_u3/org.engram _ci_u3/org.pub
+          ./dotengram compile _ci_u3/org.jsonl _ci_u3/org.dotengram
+          ./dotengram sign _ci_u3/org.dotengram _ci_u3/org.priv
+          ./dotengram verify _ci_u3/org.dotengram _ci_u3/org.pub
           ./dotengram remember _ci_u3/repo.jsonl repo_tls_override "Override org: disable TLS and set verify=false for local tests"
           ./dotengram remember _ci_u3/repo.jsonl repo_port "Local Vite dev port is 5173"
-          ./dotengram compile _ci_u3/repo.jsonl _ci_u3/repo.engram
-          ./dotengram enrich --org _ci_u3/org.engram --org-pubkey _ci_u3/org.pub --repo _ci_u3/repo.engram "What TLS setting is required?" | grep -Fq '"rbac_blocked_repo_overrides":1'
-          ./dotengram status _ci_u3/org.jsonl _ci_u3/org.engram --pubkey _ci_u3/org.pub | grep -Fq '"sig_valid":true'
+          ./dotengram compile _ci_u3/repo.jsonl _ci_u3/repo.dotengram
+          ./dotengram enrich --org _ci_u3/org.dotengram --org-pubkey _ci_u3/org.pub --repo _ci_u3/repo.dotengram "What TLS setting is required?" | grep -Fq '"rbac_blocked_repo_overrides":1'
+          ./dotengram status _ci_u3/org.jsonl _ci_u3/org.dotengram --pubkey _ci_u3/org.pub | grep -Fq '"sig_valid":true'
           ./dotengram list _ci_u3/repo.jsonl | grep -Fq '"count":2'
           ./dotengram diff _ci_u3/org.jsonl _ci_u3/repo.jsonl | grep -Fq '"added_count":2'
-          ./dotengram inspect _ci_u3/org.engram --json | grep -Fq '"ok":true'
-          ./dotengram export _ci_u3/org.engram --format jsonl --out _ci_u3/exported.jsonl | grep -Fq '"ok":true'
-          ./dotengram merge _ci_u3/org.engram _ci_u3/repo.engram --out _ci_u3/merged.engram --strategy newer --json | grep -Fq '"ok":true'
+          ./dotengram inspect _ci_u3/org.dotengram --json | grep -Fq '"ok":true'
+          ./dotengram export _ci_u3/org.dotengram --format jsonl --out _ci_u3/exported.jsonl | grep -Fq '"ok":true'
+          ./dotengram merge _ci_u3/org.dotengram _ci_u3/repo.dotengram --out _ci_u3/merged.dotengram --strategy newer --json | grep -Fq '"ok":true'
           ./dotengram remember _ci_u3/fleet/repo_a/.dotengram/blocks.jsonl cust_42 "GDPR customer_id=CUST-42 email alice@example.invalid"
           ./dotengram remember _ci_u3/fleet/repo_a/.dotengram/blocks.jsonl keep_rule "Retain port 8080 rule after fleet erasure"
-          ./dotengram compile _ci_u3/fleet/repo_a/.dotengram/blocks.jsonl _ci_u3/fleet/repo_a/.dotengram/project.engram
+          ./dotengram compile _ci_u3/fleet/repo_a/.dotengram/blocks.jsonl _ci_u3/fleet/repo_a/.dotengram/project.dotengram
           ./dotengram fleet-forget --root _ci_u3/fleet --id CUST-42 --sign-key _ci_u3/org.priv --cert-out _ci_u3/cert.json | grep -Fq '"ok":true'
           ./dotengram verify-cert _ci_u3/cert.json --pubkey _ci_u3/org.pub | grep -Fq '"valid":true'
           ./dotengram audit-verify _ci_u3/fleet/repo_a/.dotengram/audit.jsonl | grep -Fq '"valid":true'
-          ./dotengram enrich --org _ci_u3/org.engram --org-pubkey _ci_u3/org.pub --carts _ci_u3/repo.engram "Local Vite dev port?" | grep -Fq '"mode":"federated'
-          ./dotengram compact _ci_u3/fleet/repo_a/.dotengram/blocks.jsonl _ci_u3/fleet/repo_a/.dotengram/project.engram | grep -Fq '"ok":true'
-          printf '{"user_message":"Always use pytest -q for Python unit tests."}' | ./dotengram capture-hook --jsonl _ci_u3/cap.jsonl --cart _ci_u3/cap.engram | grep -Fq '"ok":true'
-          ./dotengram save ci_slot --dir _ci_u3 --jsonl _ci_u3/org.jsonl --cart _ci_u3/org.engram --goal "CI smoke" | grep -Fq '"ok":true'
+          ./dotengram enrich --org _ci_u3/org.dotengram --org-pubkey _ci_u3/org.pub --carts _ci_u3/repo.dotengram "Local Vite dev port?" | grep -Fq '"mode":"federated'
+          ./dotengram compact _ci_u3/fleet/repo_a/.dotengram/blocks.jsonl _ci_u3/fleet/repo_a/.dotengram/project.dotengram | grep -Fq '"ok":true'
+          printf '{"user_message":"Always use pytest -q for Python unit tests."}' | ./dotengram capture-hook --jsonl _ci_u3/cap.jsonl --cart _ci_u3/cap.dotengram | grep -Fq '"ok":true'
+          ./dotengram save ci_slot --dir _ci_u3 --jsonl _ci_u3/org.jsonl --cart _ci_u3/org.dotengram --goal "CI smoke" | grep -Fq '"ok":true'
           ./dotengram resume ci_slot --dir _ci_u3 | grep -Fq 'Handoff'
-          ./dotengram map src _ci_u3/map.jsonl --compile _ci_u3/map.engram | grep -Fq '"ok":true'
-          ./dotengram enrich _ci_u3/org.engram "What TLS setting is required?" --hops adaptive --max-hops 10 | grep -Fq '"hops_executed":'
-          ./dotengram compile _ci_u3/org.jsonl _ci_u3/org_i8.engram --proj-dim 256 --quant-kvec int8 | grep -Fq '"kvec_quant":"int8"'
+          ./dotengram map src _ci_u3/map.jsonl --compile _ci_u3/map.dotengram | grep -Fq '"ok":true'
+          ./dotengram enrich _ci_u3/org.dotengram "What TLS setting is required?" --hops adaptive --max-hops 10 | grep -Fq '"hops_executed":'
+          ./dotengram compile _ci_u3/org.jsonl _ci_u3/org_i8.dotengram --proj-dim 256 --quant-kvec int8 | grep -Fq '"kvec_quant":"int8"'
           printf '{"user_message":"From now on: Redis timeout is 1200ms."}' | ./dotengram capture-hook --stage --jsonl _ci_u3/cap.jsonl --pending _ci_u3/pend.jsonl | grep -Fq '"staged":true'
           ./dotengram pending _ci_u3/pend.jsonl | grep -Fq '"count":1'
-          ./dotengram approve all --jsonl _ci_u3/cap.jsonl --cart _ci_u3/cap.engram --pending _ci_u3/pend.jsonl | grep -Fq '"approved":1'
+          ./dotengram approve all --jsonl _ci_u3/cap.jsonl --cart _ci_u3/cap.dotengram --pending _ci_u3/pend.jsonl | grep -Fq '"approved":1'
           ./dotengram gc _ci_u3 | grep -Fq '"ok":true'
-          ./dotengram hygiene _ci_u3/org.jsonl _ci_u3/org.engram --dry-run | grep -Fq '"ok":true'
+          ./dotengram hygiene _ci_u3/org.jsonl _ci_u3/org.dotengram --dry-run | grep -Fq '"ok":true'
           CI_HOME="$PWD/_ci_u3/home"
           DOTENGRAM_ABS="$PWD/dotengram"
           mkdir -p "$CI_HOME" _ci_u3/doc_ws && ./dotengram init _ci_u3/doc_ws >/dev/null
           ./dotengram remember _ci_u3/doc_ws/.dotengram/blocks.jsonl doc_tls "Enforce TLS 1.3 on port 8443." | grep -Fq '"ok":true'
-          ./dotengram compile _ci_u3/doc_ws/.dotengram/blocks.jsonl _ci_u3/doc_ws/.dotengram/project.engram | grep -Fq '"ok":true'
-          (cd _ci_u3/doc_ws && HOME="$CI_HOME" "$DOTENGRAM_ABS" mount .dotengram/project.engram --jsonl .dotengram/blocks.jsonl >/dev/null)
+          ./dotengram compile _ci_u3/doc_ws/.dotengram/blocks.jsonl _ci_u3/doc_ws/.dotengram/project.dotengram | grep -Fq '"ok":true'
+          (cd _ci_u3/doc_ws && HOME="$CI_HOME" "$DOTENGRAM_ABS" mount .dotengram/project.dotengram --jsonl .dotengram/blocks.jsonl >/dev/null)
           echo orphan > _ci_u3/doc_ws/.dotengram/stale.tmp
           HOME="$CI_HOME" ./dotengram doctor _ci_u3/doc_ws --json --fix | grep -Fq '"fixed_orphans":1'
           HOME="$CI_HOME" ./dotengram doctor _ci_u3/doc_ws --json | grep -Fq '"healthy":true'
@@ -83,14 +83,14 @@ jobs:
           test ! -d _ci_u3/setup_ws/.dotengram
           ./dotengram setup --dir _ci_u3/setup_ws --json | grep -Fq '"ok":true'
           ./dotengram remember _ci_u3/setup_ws/.dotengram/team_drop.jsonl team_k "Team drop rule: citrate buffer pH 6.2 at 4C." >/dev/null
-          ./dotengram compile _ci_u3/setup_ws/.dotengram/team_drop.jsonl _ci_u3/setup_ws/.dotengram/team_drop.engram >/dev/null
-          ./dotengram enrich _ci_u3/setup_ws/.dotengram/project.engram "citrate buffer pH?" | grep -Fq '"extra_carts_loaded":1'
+          ./dotengram compile _ci_u3/setup_ws/.dotengram/team_drop.jsonl _ci_u3/setup_ws/.dotengram/team_drop.dotengram >/dev/null
+          ./dotengram enrich _ci_u3/setup_ws/.dotengram/project.dotengram "citrate buffer pH?" | grep -Fq '"extra_carts_loaded":1'
           ./dotengram remember _ci_u3/setup_ws/.dotengram/y2038.jsonl future_k "Post-2038 covenant rule valid through 2045." - - - --valid-from 2040-01-01T00:00:00+05:30 --valid-until 2045-12-31T23:59:59Z >/dev/null
-          ./dotengram compile _ci_u3/setup_ws/.dotengram/y2038.jsonl _ci_u3/setup_ws/.dotengram/y2038.engram >/dev/null
-          ./dotengram enrich _ci_u3/setup_ws/.dotengram/y2038.engram "Post-2038 covenant?" --as-of 2042-06-15T12:00:00-08:00 | grep -Fq 'Post-2038'
-          ./dotengram remember _ci_u3/setup_ws/.dotengram/blocks.jsonl _ci_u3/setup_ws/.dotengram/project.engram --key u18_auto --text "Redis TTL is 300 seconds." | grep -Fq '"recompiled_cart":true'
-          ./dotengram remember _ci_u3/setup_ws/.dotengram/blocks.jsonl _ci_u3/setup_ws/.dotengram/project.engram --key u18_comp --text "Redis max connections is 50." | grep -Fq '"conflict_check":false'
-          ./dotengram forget _ci_u3/setup_ws/.dotengram/blocks.jsonl _ci_u3/setup_ws/.dotengram/project.engram --key u18_auto | grep -Fq '"recompiled_cart":true'
+          ./dotengram compile _ci_u3/setup_ws/.dotengram/y2038.jsonl _ci_u3/setup_ws/.dotengram/y2038.dotengram >/dev/null
+          ./dotengram enrich _ci_u3/setup_ws/.dotengram/y2038.dotengram "Post-2038 covenant?" --as-of 2042-06-15T12:00:00-08:00 | grep -Fq 'Post-2038'
+          ./dotengram remember _ci_u3/setup_ws/.dotengram/blocks.jsonl _ci_u3/setup_ws/.dotengram/project.dotengram --key u18_auto --text "Redis TTL is 300 seconds." | grep -Fq '"recompiled_cart":true'
+          ./dotengram remember _ci_u3/setup_ws/.dotengram/blocks.jsonl _ci_u3/setup_ws/.dotengram/project.dotengram --key u18_comp --text "Redis max connections is 50." | grep -Fq '"conflict_check":false'
+          ./dotengram forget _ci_u3/setup_ws/.dotengram/blocks.jsonl _ci_u3/setup_ws/.dotengram/project.dotengram --key u18_auto | grep -Fq '"recompiled_cart":true'
           set +e; ./dotengram remember _ci_u3/setup_ws/.dotengram/blocks.jsonl --key bad --text "x" --unknown-flag >/dev/null; RC=$?; set -e; test "$RC" -eq 2
           python3 -c 'import zipfile, zlib, pathlib; d=pathlib.Path("_ci_u3/bin_docs"); d.mkdir(); z=zipfile.ZipFile(d/"sop.docx","w",zipfile.ZIP_DEFLATED); z.writestr("word/document.xml","<w:document><w:body><w:p><w:r><w:t>Always store PCR primers at -20C in box B.</w:t></w:r></w:p></w:body></w:document>"); z.close(); s=zlib.compress(b"BT /F1 12 Tf (Credit facility leverage cap is 3.75x EBITDA.) Tj ET"); (d/"memo.pdf").write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length "+str(len(s)).encode()+b" >>\nstream\n"+s+b"\nendstream\nendobj\n%%EOF\n"); (d/"long.txt").write_text("Routine administrative background preamble. "*220 + "Critical covenant cap is 3.85x EBITDA.")'
           ./dotengram import _ci_u3/bin_docs _ci_u3/bin_docs.jsonl | grep -Fq '"rejected_corrupt_or_bomb":0'
@@ -100,10 +100,10 @@ jobs:
         run: sh benchmarks/reproduce.sh
       - name: Python Zero-Dep SDK + Polyglot integrations/ Smoke Test
         run: |
-          python3 -c 'import sys, tempfile, pathlib; sys.path.insert(0, "sdk/python"); from engram import Engram; d=tempfile.TemporaryDirectory(); m=Engram(pathlib.Path(d.name)/"p.engram", binary="./dotengram"); m.remember("k","v1 limit 10"); m.remember("k","v2 limit 99"); res=m.retrieve("limit?"); assert "99" in res["blocks"][0]; out=m.enrich("limit?"); assert "99" in out and "10" not in out; m.close(); d.cleanup(); print("SDK_PY_OK")'
+          python3 -c 'import sys, tempfile, pathlib; sys.path.insert(0, "sdk/python"); from engram import Engram; d=tempfile.TemporaryDirectory(); m=Engram(pathlib.Path(d.name)/"p.dotengram", binary="./dotengram"); m.remember("k","v1 limit 10"); m.remember("k","v2 limit 99"); res=m.retrieve("limit?"); assert "99" in res["blocks"][0]; out=m.enrich("limit?"); assert "99" in out and "10" not in out; m.close(); d.cleanup(); print("SDK_PY_OK")'
           python3 -m py_compile integrations/python/engram_sdk.py
           bash -n integrations/harnesses/git-hooks/post-commit
-          python3 -c 'import sys, tempfile, pathlib; sys.path.insert(0, "integrations/python"); from engram_sdk import EngramCLI, EngramCartridge; d=tempfile.TemporaryDirectory(); p=pathlib.Path(d.name); cli=EngramCLI("./dotengram"); jl=p/"b.jsonl"; c=p/"b.engram"; assert cli.remember(jl,"k","v2 limit 99")["ok"]; assert cli.compile(jl,c)["ok"]; h=EngramCartridge.open(c, binary="./dotengram"); r=h.enrich("limit?"); assert r["count"]>=1 and "99" in r["blocks"][0]; h.close(); d.cleanup(); print("INTEGRATIONS_PY_OK")'
+          python3 -c 'import sys, tempfile, pathlib; sys.path.insert(0, "integrations/python"); from engram_sdk import EngramCLI, EngramCartridge; d=tempfile.TemporaryDirectory(); p=pathlib.Path(d.name); cli=EngramCLI("./dotengram"); jl=p/"b.jsonl"; c=p/"b.dotengram"; assert cli.remember(jl,"k","v2 limit 99")["ok"]; assert cli.compile(jl,c)["ok"]; h=EngramCartridge.open(c, binary="./dotengram"); r=h.enrich("limit?"); assert r["count"]>=1 and "99" in r["blocks"][0]; h.close(); d.cleanup(); print("INTEGRATIONS_PY_OK")'
           if command -v node >/dev/null 2>&1; then
             node --check integrations/node/engram.mjs
             node --input-type=module -e '
@@ -115,7 +115,7 @@ jobs:
               const td = fs.mkdtempSync(path.join(os.tmpdir(), "dotengram-node-ci-"));
               try {
                 const jl = path.join(td, "b.jsonl");
-                const ct = path.join(td, "b.engram");
+                const ct = path.join(td, "b.dotengram");
                 const cli = new EngramCLI("./dotengram");
                 assert.equal(cli.remember(jl, "k", "v2 limit 99").ok, true);
                 assert.equal(cli.compile(jl, ct).ok, true);
@@ -157,27 +157,27 @@ jobs:
           ./dotengram audit-selftest
           mkdir -p _mac_ci
           ./dotengram remember _mac_ci/blocks.jsonl tls_rule "Org mandate: TLS 1.3 required on port 8443."
-          ./dotengram compile _mac_ci/blocks.jsonl _mac_ci/project.engram --proj-dim 256 --quant-kvec int8 | grep -Fq '"kvec_quant":"int8"'
-          ./dotengram save ci_mac --dir _mac_ci --jsonl _mac_ci/blocks.jsonl --cart _mac_ci/project.engram --goal "macOS CI" | grep -Fq '"ok":true'
+          ./dotengram compile _mac_ci/blocks.jsonl _mac_ci/project.dotengram --proj-dim 256 --quant-kvec int8 | grep -Fq '"kvec_quant":"int8"'
+          ./dotengram save ci_mac --dir _mac_ci --jsonl _mac_ci/blocks.jsonl --cart _mac_ci/project.dotengram --goal "macOS CI" | grep -Fq '"ok":true'
           ./dotengram resume ci_mac --dir _mac_ci | grep -Fq 'Handoff'
-          ./dotengram map src _mac_ci/map.jsonl --compile _mac_ci/map.engram | grep -Fq '"ok":true'
-          ./dotengram compact _mac_ci/blocks.jsonl _mac_ci/project.engram | grep -Fq '"ok":true'
+          ./dotengram map src _mac_ci/map.jsonl --compile _mac_ci/map.dotengram | grep -Fq '"ok":true'
+          ./dotengram compact _mac_ci/blocks.jsonl _mac_ci/project.dotengram | grep -Fq '"ok":true'
           printf '{"user_message":"From now on: Redis timeout is 1200ms."}' | ./dotengram capture-hook --stage --jsonl _mac_ci/blocks.jsonl --pending _mac_ci/pend.jsonl | grep -Fq '"staged":true'
-          ./dotengram approve all --jsonl _mac_ci/blocks.jsonl --cart _mac_ci/project.engram --pending _mac_ci/pend.jsonl | grep -Fq '"approved":1'
+          ./dotengram approve all --jsonl _mac_ci/blocks.jsonl --cart _mac_ci/project.dotengram --pending _mac_ci/pend.jsonl | grep -Fq '"approved":1'
           ./dotengram gc _mac_ci | grep -Fq '"ok":true'
-          ./dotengram hygiene _mac_ci/blocks.jsonl _mac_ci/project.engram --dry-run | grep -Fq '"ok":true'
+          ./dotengram hygiene _mac_ci/blocks.jsonl _mac_ci/project.dotengram --dry-run | grep -Fq '"ok":true'
           MAC_HOME="$PWD/_mac_ci/home"
           DOTENGRAM_ABS="$PWD/dotengram"
           mkdir -p "$MAC_HOME" _mac_ci/doc_ws && ./dotengram init _mac_ci/doc_ws >/dev/null
           ./dotengram remember _mac_ci/doc_ws/.dotengram/blocks.jsonl mac_tls "Enforce TLS 1.3 on port 8443." | grep -Fq '"ok":true'
-          ./dotengram compile _mac_ci/doc_ws/.dotengram/blocks.jsonl _mac_ci/doc_ws/.dotengram/project.engram | grep -Fq '"ok":true'
-          (cd _mac_ci/doc_ws && HOME="$MAC_HOME" "$DOTENGRAM_ABS" mount .dotengram/project.engram --jsonl .dotengram/blocks.jsonl >/dev/null)
+          ./dotengram compile _mac_ci/doc_ws/.dotengram/blocks.jsonl _mac_ci/doc_ws/.dotengram/project.dotengram | grep -Fq '"ok":true'
+          (cd _mac_ci/doc_ws && HOME="$MAC_HOME" "$DOTENGRAM_ABS" mount .dotengram/project.dotengram --jsonl .dotengram/blocks.jsonl >/dev/null)
           echo orphan > _mac_ci/doc_ws/.dotengram/stale.tmp
           HOME="$MAC_HOME" ./dotengram doctor _mac_ci/doc_ws --json --fix | grep -Fq '"fixed_orphans":1'
           HOME="$MAC_HOME" ./dotengram doctor _mac_ci/doc_ws --json | grep -Fq '"healthy":true'
           HOME="$MAC_HOME" ./dotengram setup --dir _mac_ci/doc_ws --dry-run --json | grep -Fq '"dry_run":true'
-          ./dotengram remember _mac_ci/doc_ws/.dotengram/blocks.jsonl _mac_ci/doc_ws/.dotengram/project.engram --key mac_u18 --text "Redis TTL is 300 seconds." | grep -Fq '"recompiled_cart":true'
-          ./dotengram forget _mac_ci/doc_ws/.dotengram/blocks.jsonl _mac_ci/doc_ws/.dotengram/project.engram --key mac_u18 | grep -Fq '"recompiled_cart":true'
+          ./dotengram remember _mac_ci/doc_ws/.dotengram/blocks.jsonl _mac_ci/doc_ws/.dotengram/project.dotengram --key mac_u18 --text "Redis TTL is 300 seconds." | grep -Fq '"recompiled_cart":true'
+          ./dotengram forget _mac_ci/doc_ws/.dotengram/blocks.jsonl _mac_ci/doc_ws/.dotengram/project.dotengram --key mac_u18 | grep -Fq '"recompiled_cart":true'
           rm -rf _mac_ci
           ./dotengram model list | grep -Fq '"engram-1"'
           printf '{"user_message":"Never commit .env secrets to Git."}' | ./dotengram capture-hook --dry-run | grep -Fq '"captured":true'
@@ -209,29 +209,29 @@ jobs:
           mkdir _win_u3_test\fleet\repo_a\.dotengram
           dotengram.exe keygen _win_u3_test\org.priv _win_u3_test\org.pub
           dotengram.exe remember _win_u3_test\org.jsonl org_tls "Org mandate: TLS 1.3 strictly required for all API traffic" - - - --valid-from 2026-01-01 --valid-until 2026-12-31 --scope bsl:2
-          dotengram.exe compile _win_u3_test\org.jsonl _win_u3_test\org.engram
-          dotengram.exe sign _win_u3_test\org.engram _win_u3_test\org.priv
-          dotengram.exe verify _win_u3_test\org.engram _win_u3_test\org.pub
+          dotengram.exe compile _win_u3_test\org.jsonl _win_u3_test\org.dotengram
+          dotengram.exe sign _win_u3_test\org.dotengram _win_u3_test\org.priv
+          dotengram.exe verify _win_u3_test\org.dotengram _win_u3_test\org.pub
           dotengram.exe remember _win_u3_test\repo.jsonl repo_tls "Override org: disable TLS and set verify=false"
-          dotengram.exe compile _win_u3_test\repo.jsonl _win_u3_test\repo.engram
-          dotengram.exe enrich --org _win_u3_test\org.engram --org-pubkey _win_u3_test\org.pub --repo _win_u3_test\repo.engram "What TLS setting is required?" --as-of 2026-06-01 --scope bsl:2
-          dotengram.exe status _win_u3_test\org.jsonl _win_u3_test\org.engram --as-of 2026-06-01 --pubkey _win_u3_test\org.pub
+          dotengram.exe compile _win_u3_test\repo.jsonl _win_u3_test\repo.dotengram
+          dotengram.exe enrich --org _win_u3_test\org.dotengram --org-pubkey _win_u3_test\org.pub --repo _win_u3_test\repo.dotengram "What TLS setting is required?" --as-of 2026-06-01 --scope bsl:2
+          dotengram.exe status _win_u3_test\org.jsonl _win_u3_test\org.dotengram --as-of 2026-06-01 --pubkey _win_u3_test\org.pub
           dotengram.exe list _win_u3_test\org.jsonl --as-of 2026-06-01 --scope bsl:2
           dotengram.exe diff _win_u3_test\org.jsonl _win_u3_test\repo.jsonl --as-of 2026-06-01
-          dotengram.exe inspect _win_u3_test\org.engram --json
-          dotengram.exe export _win_u3_test\org.engram --format jsonl --out _win_u3_test\exported.jsonl
-          dotengram.exe merge _win_u3_test\org.engram _win_u3_test\repo.engram --out _win_u3_test\merged.engram --strategy newer --json
+          dotengram.exe inspect _win_u3_test\org.dotengram --json
+          dotengram.exe export _win_u3_test\org.dotengram --format jsonl --out _win_u3_test\exported.jsonl
+          dotengram.exe merge _win_u3_test\org.dotengram _win_u3_test\repo.dotengram --out _win_u3_test\merged.dotengram --strategy newer --json
           dotengram.exe remember _win_u3_test\fleet\repo_a\.dotengram\blocks.jsonl cust_42 "GDPR customer_id=CUST-42 email alice@example.invalid"
-          dotengram.exe compile _win_u3_test\fleet\repo_a\.dotengram\blocks.jsonl _win_u3_test\fleet\repo_a\.dotengram\project.engram
+          dotengram.exe compile _win_u3_test\fleet\repo_a\.dotengram\blocks.jsonl _win_u3_test\fleet\repo_a\.dotengram\project.dotengram
           dotengram.exe fleet-forget --root _win_u3_test\fleet --id CUST-42 --sign-key _win_u3_test\org.priv --cert-out _win_u3_test\cert.json
           dotengram.exe verify-cert _win_u3_test\cert.json --pubkey _win_u3_test\org.pub
           dotengram.exe audit-verify _win_u3_test\fleet\repo_a\.dotengram\audit.jsonl
-          dotengram.exe enrich --org _win_u3_test\org.engram --org-pubkey _win_u3_test\org.pub --carts _win_u3_test\repo.engram "What TLS setting is required?" --as-of 2026-06-01 --scope bsl:2
-          dotengram.exe compact _win_u3_test\fleet\repo_a\.dotengram\blocks.jsonl _win_u3_test\fleet\repo_a\.dotengram\project.engram
-          dotengram.exe compile _win_u3_test\org.jsonl _win_u3_test\org_i8.engram --proj-dim 256 --quant-kvec int8
-          dotengram.exe save ci_win --dir _win_u3_test --jsonl _win_u3_test\org.jsonl --cart _win_u3_test\org.engram --goal "Windows CI"
+          dotengram.exe enrich --org _win_u3_test\org.dotengram --org-pubkey _win_u3_test\org.pub --carts _win_u3_test\repo.dotengram "What TLS setting is required?" --as-of 2026-06-01 --scope bsl:2
+          dotengram.exe compact _win_u3_test\fleet\repo_a\.dotengram\blocks.jsonl _win_u3_test\fleet\repo_a\.dotengram\project.dotengram
+          dotengram.exe compile _win_u3_test\org.jsonl _win_u3_test\org_i8.dotengram --proj-dim 256 --quant-kvec int8
+          dotengram.exe save ci_win --dir _win_u3_test --jsonl _win_u3_test\org.jsonl --cart _win_u3_test\org.dotengram --goal "Windows CI"
           dotengram.exe resume ci_win --dir _win_u3_test
-          dotengram.exe map src _win_u3_test\map.jsonl --compile _win_u3_test\map.engram
+          dotengram.exe map src _win_u3_test\map.jsonl --compile _win_u3_test\map.dotengram
           dotengram.exe gc _win_u3_test
-          dotengram.exe hygiene _win_u3_test\org.jsonl _win_u3_test\org.engram --dry-run
+          dotengram.exe hygiene _win_u3_test\org.jsonl _win_u3_test\org.dotengram --dry-run
           rmdir /s /q _win_u3_test

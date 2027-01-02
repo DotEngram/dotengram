@@ -187,7 +187,7 @@ pub fn gen_publish(
     let prev_gen = read_head_gen(&head_path).unwrap_or(0);
     let next_gen = prev_gen + 1;
 
-    let cart_path = dir.join(format!("{prefix}.g{next_gen}.engram"));
+    let cart_path = dir.join(format!("{prefix}.g{next_gen}.dotengram"));
     write_atomic_durable(&cart_path, payload)?;
 
     let hash = fnv1a_64(payload);
@@ -227,10 +227,16 @@ pub fn gen_gc(dir: &Path, prefix: &str, live_gen: u64) -> (usize, usize) {
         for ent in rd.flatten() {
             let name = ent.file_name();
             let Some(ns) = name.to_str() else { continue };
-            if !ns.starts_with(&pfx) || !ns.ends_with(".engram") {
+            if !ns.starts_with(&pfx) {
                 continue;
             }
-            let mid = &ns[pfx.len()..ns.len() - ".engram".len()];
+            let mid = if let Some(rest) = ns.strip_suffix(".dotengram") {
+                &rest[pfx.len()..]
+            } else if let Some(rest) = ns.strip_suffix(".engram") {
+                &rest[pfx.len()..]
+            } else {
+                continue;
+            };
             let Ok(g) = mid.parse::<u64>() else { continue };
             if g == live_gen {
                 continue;

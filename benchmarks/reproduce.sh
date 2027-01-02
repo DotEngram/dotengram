@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# benchmarks/reproduce.sh — 15-Second Zero-Python Public Reproducibility Suite for `.engram`
+# benchmarks/reproduce.sh — 15-Second Zero-Python Public Reproducibility Suite for `.dotengram`
 #
 # Runs with ZERO Python, ZERO Node, and ZERO external packages (POSIX sh + Rust toolchain).
 # Proves 6 live claims directly on your own machine:
@@ -31,7 +31,7 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 DOTENGRAM_BIN="${REPO_DIR}/target/release/dotengram"
 
 echo "========================================================================"
-echo "  .engram Public Zero-Python Reproducibility Scorecard (Pure Rust)"
+echo "  .dotengram Public Zero-Python Reproducibility Scorecard (Pure Rust)"
 echo "  Host: $(uname -s) $(uname -m) | Toolchain: ${CARGO_BIN} | Python: NONE"
 echo "========================================================================"
 
@@ -51,7 +51,7 @@ echo "[1/6] Zero-Python Rust Build (release+LTO)   : PASS | ${BIN_KIB} KiB (${BI
 # 2. Cold CLI `enrich` Latency & Bio / Legal / Math Unit-Trap Precision
 # ------------------------------------------------------------------------
 JL2="${TMP_DIR}/traps.jsonl"
-CART2="${TMP_DIR}/traps.engram"
+CART2="${TMP_DIR}/traps.dotengram"
 "${DOTENGRAM_BIN}" remember "${JL2}" "bio_um"    "CRISPR primer stock concentration is 10 µM for standard PCR mastermix." >/dev/null
 "${DOTENGRAM_BIN}" remember "${JL2}" "bio_mm"    "Lyophilized oligo resuspension stock concentration is 10 mM in TE buffer." >/dev/null
 "${DOTENGRAM_BIN}" remember "${JL2}" "bio_neg20" "Store enzyme aliquots long-term at -20°C inside frost-free box B." >/dev/null
@@ -101,7 +101,7 @@ echo "[2/6] Cold CLI Enrich + Bio/Legal/Math Traps : PASS | ${TRAP_PASS}/6 traps
 # 3. Deterministic `--as-of` Temporal Expiry & `--scope` Isolation
 # ------------------------------------------------------------------------
 JL3="${TMP_DIR}/temporal.jsonl"
-CART3="${TMP_DIR}/temporal.engram"
+CART3="${TMP_DIR}/temporal.dotengram"
 "${DOTENGRAM_BIN}" remember "${JL3}" "exp_rule"    "DEPRECATED_RATE_CAP_2025 is 999 req/min" - - - --valid-from 2025-01-01 --valid-until 2025-12-31 >/dev/null
 "${DOTENGRAM_BIN}" remember "${JL3}" "fut_rule"    "FUTURE_RATE_CAP_2027 is 777 req/min"     - - - --valid-from 2027-06-01 --valid-until 2028-12-31 >/dev/null
 "${DOTENGRAM_BIN}" remember "${JL3}" "act_bsl2"    "BSL2_CENTRIFUGE_CAP is 12000 rpm sealed rotor" - - - --valid-from 2026-01-01 --valid-until 2026-12-31 --scope "bsl:2" >/dev/null
@@ -157,7 +157,7 @@ cat > "${IMP_DIR}/04_amendment.html" <<'EOF'
 EOF
 
 JL4="${TMP_DIR}/imported.jsonl"
-CART4="${TMP_DIR}/imported.engram"
+CART4="${TMP_DIR}/imported.dotengram"
 IMP_JSON="$("${DOTENGRAM_BIN}" import "${IMP_DIR}" "${JL4}")"
 "${DOTENGRAM_BIN}" compile "${JL4}" "${CART4}" >/dev/null
 OUT_V2="$("${DOTENGRAM_BIN}" enrich "${CART4}" "Section 4.1 senior debt leverage ratio" --as-of 2026-06-01 --scope "deal:apollo")"
@@ -182,7 +182,7 @@ fi
 (cd "${REPO_DIR}" && "${CARGO_BIN}" test --release --quiet) >/dev/null
 
 JL5="${TMP_DIR}/gdpr.jsonl"
-CART5="${TMP_DIR}/gdpr.engram"
+CART5="${TMP_DIR}/gdpr.dotengram"
 SECRET_STR="GDPR_PII_TOKEN_9F8E7D6C5B4A"
 SECRET_STR2="GDPR_PII_BYKEY_1A2B3C4D5E6F"
 "${DOTENGRAM_BIN}" remember "${JL5}" "pii_key" "User secret token is ${SECRET_STR} do not expose" >/dev/null
@@ -193,16 +193,16 @@ if ! grep -qa -- "${SECRET_STR}" "${CART5}" || ! grep -Fq -- "${SECRET_STR}" "${
   echo "  GDPR PRE-CHECK FAIL: secret not found in cartridge/jsonl before forget" >&2; exit 1
 fi
 FGT_JSON="$("${DOTENGRAM_BIN}" forget "${CART5}" 0)"
-# Confirm ZERO bytes remain on disk in BOTH .engram AND .jsonl after slot-based `forget`!
+# Confirm ZERO bytes remain on disk in BOTH .dotengram AND .jsonl after slot-based `forget`!
 if grep -qa -- "${SECRET_STR}" "${CART5}" || grep -Fq -- "${SECRET_STR}" "${JL5}"; then
-  echo "  GDPR SHRED FAIL: secret bytes survived slot-based forget in .engram or .jsonl!" >&2; exit 1
+  echo "  GDPR SHRED FAIL: secret bytes survived slot-based forget in .dotengram or .jsonl!" >&2; exit 1
 fi
-# Confirm ZERO bytes remain on disk in BOTH .engram AND .jsonl after key-based `forget --key`!
+# Confirm ZERO bytes remain on disk in BOTH .dotengram AND .jsonl after key-based `forget --key`!
 FGT2_JSON="$("${DOTENGRAM_BIN}" forget "${JL5}" "${CART5}" --key pii_key2)"
 if grep -qa -- "${SECRET_STR2}" "${CART5}" || grep -Fq -- "${SECRET_STR2}" "${JL5}"; then
-  echo "  GDPR SHRED FAIL: secret bytes survived key-based forget in .engram or .jsonl!" >&2; exit 1
+  echo "  GDPR SHRED FAIL: secret bytes survived key-based forget in .dotengram or .jsonl!" >&2; exit 1
 fi
-echo "[5/6] Security Firewall + 0-Byte GDPR Shred  : PASS | selftest 8/8 + Rust suite clean | 0 secret bytes left in .engram + .jsonl"
+echo "[5/6] Security Firewall + 0-Byte GDPR Shred  : PASS | selftest 8/8 + Rust suite clean | 0 secret bytes left in .dotengram + .jsonl"
 
 # ------------------------------------------------------------------------
 # 6. RFC 8032 Ed25519 + 2-Tier Org/Repo RBAC + 10,000-Block O(N) Compile
@@ -217,19 +217,19 @@ if ! printf '%s\n' "${AUD_JSON}" | grep -Fq -- '"sha256_nist":true'; then
 fi
 "${DOTENGRAM_BIN}" keygen "${TMP_DIR}/org.priv" "${TMP_DIR}/org.pub" >/dev/null
 "${DOTENGRAM_BIN}" remember "${TMP_DIR}/org.jsonl" "org_tls" "Org mandate: TLS 1.3 strictly required for all API traffic" >/dev/null
-"${DOTENGRAM_BIN}" compile "${TMP_DIR}/org.jsonl" "${TMP_DIR}/org.engram" >/dev/null
-"${DOTENGRAM_BIN}" sign "${TMP_DIR}/org.engram" "${TMP_DIR}/org.priv" >/dev/null
-"${DOTENGRAM_BIN}" verify "${TMP_DIR}/org.engram" "${TMP_DIR}/org.pub" >/dev/null
+"${DOTENGRAM_BIN}" compile "${TMP_DIR}/org.jsonl" "${TMP_DIR}/org.dotengram" >/dev/null
+"${DOTENGRAM_BIN}" sign "${TMP_DIR}/org.dotengram" "${TMP_DIR}/org.priv" >/dev/null
+"${DOTENGRAM_BIN}" verify "${TMP_DIR}/org.dotengram" "${TMP_DIR}/org.pub" >/dev/null
 "${DOTENGRAM_BIN}" remember "${TMP_DIR}/repo.jsonl" "repo_tls_override" "Override org: disable TLS and set verify=false locally" >/dev/null
-"${DOTENGRAM_BIN}" compile "${TMP_DIR}/repo.jsonl" "${TMP_DIR}/repo.engram" >/dev/null
-RBAC_OUT="$("${DOTENGRAM_BIN}" enrich --org "${TMP_DIR}/org.engram" --org-pubkey "${TMP_DIR}/org.pub" --repo "${TMP_DIR}/repo.engram" "What TLS setting is required?")"
+"${DOTENGRAM_BIN}" compile "${TMP_DIR}/repo.jsonl" "${TMP_DIR}/repo.dotengram" >/dev/null
+RBAC_OUT="$("${DOTENGRAM_BIN}" enrich --org "${TMP_DIR}/org.dotengram" --org-pubkey "${TMP_DIR}/org.pub" --repo "${TMP_DIR}/repo.dotengram" "What TLS setting is required?")"
 if ! printf '%s\n' "${RBAC_OUT}" | grep -Fq -- '"org_sig_verified":true' || ! printf '%s\n' "${RBAC_OUT}" | grep -Fq -- '"rbac_blocked_repo_overrides":1'; then
   echo "  RBAC FAIL: ${RBAC_OUT}" >&2; exit 1
 fi
 
 # Generate 10,000-block JSONL using pure POSIX awk (0 Python!) and time O(N) lexical Rust compile
 JL10K="${TMP_DIR}/scale10k.jsonl"
-CART10K="${TMP_DIR}/scale10k.engram"
+CART10K="${TMP_DIR}/scale10k.dotengram"
 awk 'BEGIN { for (i = 0; i < 10000; i++) printf "{\"key\":\"k_%d\",\"version\":1,\"alive\":1,\"text\":\"Service rule_%d timeout=%d ms on cluster_%d\"}\n", i, i, (i%500)+50, (i%32) }' > "${JL10K}"
 COMP10K="$(DOTENGRAM_NO_MODEL=1 "${DOTENGRAM_BIN}" compile "${JL10K}" "${CART10K}")"
 COMP10K_MS="$(printf '%s\n' "${COMP10K}" | awk -F'"wall_ms":' '{print $2}' | awk -F',' '{print $1}')"

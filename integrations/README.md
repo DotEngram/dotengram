@@ -1,6 +1,6 @@
 # DotEngram Integrations — Shared Local Memory Everywhere
 
-Drop-in, Apache-2.0-licensed, zero-dependency integrations so **Claude Code**, **Codex**, **OpenCode**, **Gemini / Antigravity**, **T3 Code**, **Cursor**, and **Windsurf** share one local `.engram` memory system (dual-layer personal + project memory) automatically across repositories and git worktrees, with optional opt-in cross-agent session handoff.
+Drop-in, Apache-2.0-licensed, zero-dependency integrations so **Claude Code**, **Codex**, **OpenCode**, **Gemini / Antigravity**, **T3 Code**, **Cursor**, and **Windsurf** share one local `.dotengram` memory system (dual-layer personal + project memory) automatically across repositories and git worktrees, with optional opt-in cross-agent session handoff.
 
 ---
 
@@ -36,8 +36,8 @@ Useful installer & `dotengram connect` / `dotengram disconnect` flags:
 ## Dual-Layer Memory, Worktrees & Optional Session Handoff
 
 - **Dual-Layer Personal + Project Memory (Always On):**
-  - Personal preferences live in `~/.dotengram/me.engram` and follow you across every repository and tool; project rules live in `~/.dotengram/projects/<repo_sha256>/project.engram` (or an explicitly mounted `.engram` cartridge).
-  - `dotengram hook`, `dotengram enrich`, `dotengram enrich --adaptive-k`, and MCP `dotengram_enrich` always query both the active project/mounted cartridge and `~/.dotengram/me.engram` (when present and distinct), merging and deduplicating results under the token budget with `[⚠️ conflict]` badges and bundle-level sanitization.
+  - Personal preferences live in `~/.dotengram/me.dotengram` and follow you across every repository and tool; project rules live in `~/.dotengram/projects/<repo_sha256>/project.dotengram` (or an explicitly mounted `.dotengram` cartridge).
+  - `dotengram hook`, `dotengram enrich`, `dotengram enrich --adaptive-k`, and MCP `dotengram_enrich` always query both the active project/mounted cartridge and `~/.dotengram/me.dotengram` (when present and distinct), merging and deduplicating results under the token budget with `[⚠️ conflict]` badges and bundle-level sanitization.
 - **Automatic Git Worktree Sharing (Always On):**
   - Linked git worktrees (`.git` gitfile with `commondir` / `.../.git/worktrees/<name>`) resolve to the common repository root when computing the project memory ID, so running Codex and Claude Code in separate git worktrees of the same repo shares project rules automatically (while keeping separate nested repositories isolated).
 - **Session Handoff (On-Demand Anytime; Automatic Rolling Handoff Strictly Opt-In):**
@@ -83,7 +83,7 @@ If you prefer manual setup instead of `install.sh` / `--connect-only`:
 - **Cursor / Windsurf (`integrations/harnesses/cursor-windsurf/mcp.json`):**
   - Drop into `~/.cursor/mcp.json` (or `.cursor/mcp.json`) for local stdio MCP (`dotengram mcp`).
 - **Git `post-commit` Hook (`integrations/harnesses/git-hooks/post-commit`, optional manual template — syntax-checked in CI):**
-  - Keeps your repository map and `.dotengram/project.engram` fresh on every commit.
+  - Keeps your repository map and `.dotengram/project.dotengram` fresh on every commit.
 
 ---
 

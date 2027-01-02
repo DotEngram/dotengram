@@ -1,4 +1,4 @@
-"""Zero-Dependency Python SDK for `.engram` (Pure-Rust `dotengram` CLI).
+"""Zero-Dependency Python SDK for `.dotengram` (Pure-Rust `dotengram` CLI).
 
 Clean stdlib-only Python wrappers for `setup`, `remember`, `forget`, `compile`,
 `enrich`, `save`, `resume`, `map`, `doctor`, and `compact`.
@@ -190,7 +190,7 @@ class EngramCLI:
 
 
 class EngramCartridge:
-    """High-level handle for querying a compiled `.engram` cartridge via the pure-Rust CLI."""
+    """High-level handle for querying a compiled `.dotengram` cartridge via the pure-Rust CLI."""
 
     def __init__(
         self,

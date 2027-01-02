@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# DotEngram (.engram) Multi-Stage Minimal Container Image (`docker pull dotengram/dotengram`)
+# DotEngram (.dotengram) Multi-Stage Minimal Container Image (`docker pull dotengram/dotengram`)
 # Build from repository root:
 #   docker build -f packaging/docker/Dockerfile -t dotengram/dotengram:1.0.0 .
 # Run against a mounted repo:

@@ -136,7 +136,7 @@
 
   <rect x="628" y="454" width="256" height="48" rx="8" fill="#0F2622" stroke="#10B981" stroke-width="1"/>
   <text x="640" y="473" class="mono" font-size="11.5" font-weight="700" fill="#34D399">0-Byte GDPR Shred</text>
-  <text x="640" y="491" class="mono" font-size="10.5" fill="#A7F3D0">Scrubs BOTH .engram &amp; .jsonl</text>
+  <text x="640" y="491" class="mono" font-size="10.5" fill="#A7F3D0">Scrubs BOTH .dotengram &amp; .jsonl</text>
 
   <rect x="898" y="454" width="256" height="48" rx="8" fill="#0F172A" stroke="#1E293B"/>
   <text x="910" y="473" class="mono" font-size="11.5" font-weight="700" fill="#34D399">Pure-Rust dotengram connect</text>
@@ -148,7 +148,7 @@
 
   <rect x="898" y="510" width="256" height="48" rx="8" fill="#0F172A" stroke="#1E293B"/>
   <text x="910" y="529" class="mono" font-size="11.5" font-weight="700" fill="#38BDF8">Dual-Layer + Worktrees</text>
-  <text x="910" y="547" class="mono" font-size="10.5" fill="#94A3B8">me.engram + common git root</text>
+  <text x="910" y="547" class="mono" font-size="10.5" fill="#94A3B8">me.dotengram + common git root</text>
 
   <rect x="628" y="566" width="526" height="44" rx="8" fill="#0F172A" stroke="#1E293B"/>
   <text x="642" y="593" class="mono" font-size="11.5" fill="#E2E8F0">Claude Code · Codex · OpenCode · Gemini CLI · Cursor  |  Auto-handoff: OFF (opt-in)</text>

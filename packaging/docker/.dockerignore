@@ -1,5 +1,6 @@
 .git
 .github
+*.dotengram
 *.engram
 *.egb1
 *.egb2

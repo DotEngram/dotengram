@@ -313,7 +313,7 @@ def compile_cartridge_cached(
     if model_path is not None:
         sig_parts.append(sha256_file(model_path)[:16])
     sig = "_".join(sig_parts)
-    cart_path = cache_dir / f"meridian_{sig}.engram"
+    cart_path = cache_dir / f"meridian_{sig}.dotengram"
     meta_path = cache_dir / f"meridian_{sig}.meta.json"
 
     if cart_path.is_file() and meta_path.is_file():
@@ -386,7 +386,7 @@ def eval_engram_arm(
         raw = subprocess.check_output(cmd, env=arm_env, text=True)
         wall_ms.append((time.perf_counter() - t0) * 1000.0)
         out = json.loads(raw)
-        assert not out.get("me_engram_stacked"), "Personal ~/.dotengram/me.engram must stay isolated during benchmark"
+        assert not out.get("me_engram_stacked"), "Personal ~/.dotengram/me.dotengram must stay isolated during benchmark"
         if "wall_ms" in out:
             internal_ms.append(float(out["wall_ms"]))
 
@@ -544,7 +544,7 @@ def main() -> int:
         base = eval_baselines(all_records, md_lines, queries, count_tokens)
         results["arms"].update(base)
 
-    # Run DotEngram in an isolated temp HOME so ~/.dotengram/me.engram never stacks into the benchmark
+    # Run DotEngram in an isolated temp HOME so ~/.dotengram/me.dotengram never stacks into the benchmark
     iso_home = Path(tempfile.mkdtemp(prefix="meridian132_home_"))
     try:
         iso_env = {

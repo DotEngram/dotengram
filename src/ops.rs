@@ -41,7 +41,7 @@ pub fn cmd_init(root_dir: &Path) -> i32 {
         return 1;
     }
     let gi = edir.join(".gitignore");
-    let gi_body = "# Compiled local caches & telemetry (git-commit blocks.jsonl only!)\n*.engram\n*.kvc\n*.bin\n*.head\n*.lease\n*.lock\nusage.bin\narchive.jsonl\nhandoff.json\n";
+    let gi_body = "# Compiled local caches & telemetry (git-commit blocks.jsonl only!)\n*.dotengram\n*.engram\n*.kvc\n*.bin\n*.head\n*.lease\n*.lock\nusage.bin\narchive.jsonl\nhandoff.json\n";
     if write_atomic_durable(&gi, gi_body.as_bytes()).is_err() {
         return 1;
     }
@@ -795,11 +795,12 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool, trust_existing
     };
     let edir = root_dir.join(".dotengram");
     let jpath = edir.join("blocks.jsonl");
-    let cpath = edir.join("project.engram");
+    let cpath = edir.join("project.dotengram");
+    let legacy_cpath = edir.join("project.engram");
     let gipath = edir.join(".gitignore");
     let hpath = edir.join("agent_hooks.json");
 
-    // Never follow an escaping `.engram` directory symlink.
+    // Never follow an escaping `.dotengram` directory symlink.
     if let Ok(em) = fs::symlink_metadata(&edir) {
         if em.file_type().is_symlink() {
             let escaped = edir
@@ -808,7 +809,7 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool, trust_existing
                 .unwrap_or(true);
             if escaped {
                 let msg = format!(
-                    "setup: refusing symlinked .engram directory escaping {}",
+                    "setup: refusing symlinked .dotengram directory escaping {}",
                     root_dir.display()
                 );
                 if json_mode {
@@ -824,12 +825,13 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool, trust_existing
         }
     }
 
-    // Fail-closed on pre-seeded unmounted `.dotengram/blocks.jsonl` or `.dotengram/project.engram`
-    // so cloning an untrusted repo and running `dotengram setup` can NEVER silently inherit,
-    // compile, or auto-mount attacker-supplied rules.
+    // Fail-closed on pre-seeded unmounted `.dotengram/blocks.jsonl` or `.dotengram/project.dotengram`
+    // (or legacy `.dotengram/project.engram`) so cloning an untrusted repo and running `dotengram setup`
+    // can NEVER silently inherit, compile, or auto-mount attacker-supplied rules.
     let has_existing_jsonl = fs::symlink_metadata(&jpath).is_ok();
     let has_existing_cart = fs::symlink_metadata(&cpath).is_ok();
-    if (has_existing_jsonl || has_existing_cart)
+    let has_existing_legacy_cart = fs::symlink_metadata(&legacy_cpath).is_ok();
+    if (has_existing_jsonl || has_existing_cart || has_existing_legacy_cart)
         && !trust_existing
         && !crate::discovery::is_local_engram_mounted(root_dir)
     {
@@ -838,13 +840,16 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool, trust_existing
             found.push(".dotengram/blocks.jsonl");
         }
         if has_existing_cart {
+            found.push(".dotengram/project.dotengram");
+        }
+        if has_existing_legacy_cart {
             found.push(".dotengram/project.engram");
         }
         let found_list = found.join(" and ");
         let msg = format!(
             "setup: refusing to inherit or auto-mount unmounted pre-existing {found_list} in {}.\n\
-             Inspect it safely first (`dotengram inspect .dotengram/project.engram` and review `.dotengram/blocks.jsonl`),\n\
-             then either approve with `dotengram mount .dotengram/project.engram` or re-run `dotengram setup --trust-existing`.",
+             Inspect it safely first (`dotengram inspect .dotengram/project.dotengram` and review `.dotengram/blocks.jsonl`),\n\
+             then either approve with `dotengram mount .dotengram/project.dotengram` or re-run `dotengram setup --trust-existing`.",
             root_dir.display()
         );
         if json_mode {
@@ -865,9 +870,10 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool, trust_existing
         return 1;
     }
 
-    // Reject escaping symlinks for `.dotengram/blocks.jsonl` or `.dotengram/project.engram` even under `--trust-existing`.
+    // Reject escaping symlinks for `.dotengram/blocks.jsonl` or `.dotengram/project.dotengram` even under `--trust-existing`.
     if (has_existing_jsonl && !is_contained_regular_file(&root_canon, &jpath))
         || (has_existing_cart && !is_contained_regular_file(&root_canon, &cpath))
+        || (has_existing_legacy_cart && !is_contained_regular_file(&root_canon, &legacy_cpath))
     {
         let msg = format!(
             "setup: refusing non-regular or escaping symlink under {}",
@@ -956,7 +962,7 @@ pub fn cmd_setup(root_dir: &Path, dry_run: bool, json_mode: bool, trust_existing
     }
 
     let active_rules = arr.iter().filter(|b| b.alive).count();
-    let gi_body = "# Compiled local caches & telemetry (git-commit blocks.jsonl only!)\n*.engram\n*.kvc\n*.bin\n*.head\n*.lease\n*.lock\nusage.bin\narchive.jsonl\nhandoff.json\n";
+    let gi_body = "# Compiled local caches & telemetry (git-commit blocks.jsonl only!)\n*.dotengram\n*.engram\n*.kvc\n*.bin\n*.head\n*.lease\n*.lock\nusage.bin\narchive.jsonl\nhandoff.json\n";
     let hooks_body = serde_json::json!({
         "claude_code": {
             "hooks": {
@@ -2304,7 +2310,19 @@ pub fn cmd_save(
         .unwrap_or_else(|| repo_dir.join(".dotengram").join("blocks.jsonl"));
     let cpath = cart_opt
         .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| repo_dir.join(".dotengram").join("project.engram"));
+        .unwrap_or_else(|| {
+            let primary = repo_dir.join(".dotengram").join("project.dotengram");
+            if primary.is_file() {
+                primary
+            } else {
+                let legacy = repo_dir.join(".dotengram").join("project.engram");
+                if legacy.is_file() {
+                    legacy
+                } else {
+                    primary
+                }
+            }
+        });
     match save_slot_internal(
         slot,
         repo_dir,
@@ -2685,7 +2703,10 @@ pub fn cmd_fleet_forget(root_dir: &Path, pattern: &str, sk_path: &Path, cert_out
             let p = e.path();
             if p.is_dir() {
                 walk_carts(&p, out);
-            } else if p.extension().and_then(|s| s.to_str()) == Some("engram") {
+            } else if matches!(
+                p.extension().and_then(|s| s.to_str()),
+                Some("dotengram") | Some("engram")
+            ) {
                 out.push(p);
             }
         }

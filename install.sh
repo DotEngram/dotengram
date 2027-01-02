@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# DotEngram (.engram) Minimal Zero-Dependency POSIX Installer (Apache-2.0)
+# DotEngram (.dotengram) Minimal Zero-Dependency POSIX Installer (Apache-2.0)
 # Homepage: https://dotengram.com | Source: https://github.com/DotEngram/dotengram
 # Downloads the SHA-256-verified Pure-Rust `dotengram` binary, then hands off
 # model setup and AI tool wiring to compiled Rust (`dotengram connect` / `dotengram disconnect`).

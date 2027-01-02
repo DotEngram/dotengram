@@ -2035,7 +2035,7 @@ pub fn compile_jsonl_preserving_model(
 }
 
 // =========================================================================
-// Forensic GDPR Hard-Delete (`dotengram forget <cart.engram> <slot_id>`)
+// Forensic GDPR Hard-Delete (`dotengram forget <cart.dotengram> <slot_id>`)
 // =========================================================================
 
 pub struct ForgetSlotResult {

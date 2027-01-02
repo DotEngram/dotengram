@@ -761,7 +761,7 @@ pub fn cmd_hook_ex(
         }
     }
 
-    // Dual-layer retrieval: ALWAYS stack `~/.dotengram/me.engram` when present and distinct from primary.
+    // Dual-layer retrieval: ALWAYS stack `~/.dotengram/me.dotengram` when present and distinct from primary.
     let personal_hits = if plen >= 3 {
         search_personal_layer(
             cart_path,

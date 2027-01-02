@@ -10,7 +10,7 @@ import { EngramCLI, EngramMcpClient } from "dotengram";
 const cli = new EngramCLI("engram");
 cli.setup(".");
 
-const mcp = new EngramMcpClient(".dotengram/blocks.jsonl", ".dotengram/project.engram");
+const mcp = new EngramMcpClient(".dotengram/blocks.jsonl", ".dotengram/project.dotengram");
 await mcp.initialize();
 const res = await mcp.enrich("What TLS version is required?");
 console.log(res);

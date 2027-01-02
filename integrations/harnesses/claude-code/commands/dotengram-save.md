@@ -1,5 +1,5 @@
 ---
-description: Save a compact, SHA-256 verified `.engram` handoff card for a fresh zero-rot thread
+description: Save a compact, SHA-256 verified `.dotengram` handoff card for a fresh zero-rot thread
 ---
 
 Run `dotengram save latest --dir . --goal "$ARGUMENTS" --compact` (or pass a named slot via `dotengram save <slot> --dir . --goal "..." --active "..." --compact`).

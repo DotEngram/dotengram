@@ -453,15 +453,19 @@ pub fn cmd_undo(
                 }
             }
         }
-        // Always include personal `~/.dotengram/me.engram` so preferences saved from inside a repo can be undone cleanly.
+        // Always include personal `~/.dotengram/me.dotengram` (and legacy `me.engram`) so preferences saved from inside a repo can be undone cleanly.
         if let Some(home) = home_dir() {
             let me_j = canonical_string(&home.join(".dotengram/me.jsonl"));
-            let me_c = canonical_string(&home.join(".dotengram/me.engram"));
+            let me_c = canonical_string(&home.join(".dotengram/me.dotengram"));
+            let me_c_legacy = canonical_string(&home.join(".dotengram/me.engram"));
             if !match_jsonls.contains(&me_j) {
                 match_jsonls.push(me_j);
             }
             if !match_carts.contains(&me_c) {
                 match_carts.push(me_c);
+            }
+            if !match_carts.contains(&me_c_legacy) {
+                match_carts.push(me_c_legacy);
             }
         }
     }

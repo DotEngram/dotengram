@@ -121,7 +121,7 @@ pub fn repair_gitignore(edir: &Path) -> bool {
     let _ = fs::create_dir_all(edir);
     let gp = edir.join(".gitignore");
     let mut body = fs::read_to_string(&gp).unwrap_or_else(|_| {
-        "# Compiled local caches & telemetry (git-commit blocks.jsonl only!)\n*.engram\n*.kvc\n*.bin\n*.head\n*.lease\n*.lock\n".to_string()
+        "# Compiled local caches & telemetry (git-commit blocks.jsonl only!)\n*.dotengram\n*.engram\n*.kvc\n*.bin\n*.head\n*.lease\n*.lock\n".to_string()
     });
     if !body.ends_with('\n') && !body.is_empty() {
         body.push('\n');
@@ -174,7 +174,8 @@ pub fn cmd_doctor(
         ),
         ("Cursor",configured_mcp(&home.join(".cursor/mcp.json"))),
     ];
-    let personal=home.join(".dotengram/me.engram").is_file();
+    let personal = home.join(".dotengram/me.dotengram").is_file()
+        || home.join(".dotengram/me.engram").is_file();
     let (auto_save_source, auto_save_enabled) = crate::hook::auto_save_state();
     let auto_save_status = crate::hook::auto_save_status_label();
     let (handoff_source, handoff_enabled) = crate::handoff::handoff_state();
@@ -213,7 +214,10 @@ pub fn cmd_doctor(
 
     let eff_jpath: PathBuf = if !jpath.as_os_str().is_empty() {
         jpath.to_path_buf()
-    } else if cpath.file_name().is_some_and(|n| n == "me.engram") {
+    } else if cpath
+        .file_name()
+        .is_some_and(|n| n == "me.dotengram" || n == "me.engram")
+    {
         cpath.with_file_name("me.jsonl")
     } else {
         cpath.with_file_name("blocks.jsonl")

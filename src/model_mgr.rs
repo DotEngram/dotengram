@@ -146,7 +146,7 @@ fn recompile_personal_me_if_exists(model_path: Option<&Path>) -> bool {
     if !me_j.is_file() {
         return false;
     }
-    let me_c = base.join("me.engram");
+    let me_c = base.join("me.dotengram");
     let _lock = FileLock::open(&base.join("personal.lock"), true, false).ok();
     crate::cartridge::compile_jsonl_preserving_model(&me_j, &me_c, model_path).is_ok()
 }
@@ -248,11 +248,19 @@ pub fn find_sibling_wi_head(model_path: &Path) -> Option<PathBuf> {
 
 pub fn resolve_personal_me() -> Option<(PathBuf, PathBuf)> {
     let home = home_dir()?;
-    let me_c = home.join(".dotengram").join("me.engram");
-    if !me_c.is_file() {
-        return None;
-    }
-    let me_j = home.join(".dotengram").join("me.jsonl");
+    let base = home.join(".dotengram");
+    let primary = base.join("me.dotengram");
+    let me_c = if primary.is_file() {
+        primary
+    } else {
+        let legacy = base.join("me.engram");
+        if legacy.is_file() {
+            legacy
+        } else {
+            return None;
+        }
+    };
+    let me_j = base.join("me.jsonl");
     Some((me_j, me_c))
 }
 
@@ -494,7 +502,7 @@ pub fn cmd_model(args: &[String]) -> i32 {
             };
             let _ = std::fs::create_dir_all(&dest);
             let pid = std::process::id();
-            let tmp_path = dest.join(format!(".engram_pull_{}.tmp", pid));
+            let tmp_path = dest.join(format!(".dotengram_pull_{}.tmp", pid));
             let final_path = dest.join(spec.filename);
             if !download_http(&full_url, &tmp_path) {
                 let _ = std::fs::remove_file(&tmp_path);
@@ -548,7 +556,7 @@ pub fn cmd_model(args: &[String]) -> i32 {
             } else {
                 spec.wi_url.to_string()
             };
-            let wi_tmp = dest.join(format!(".engram_wi_{}.tmp", pid));
+            let wi_tmp = dest.join(format!(".dotengram_wi_{}.tmp", pid));
             let wi_final = dest.join(spec.wi_filename);
             if !download_http(&wi_url, &wi_tmp) {
                 let _ = std::fs::remove_file(&wi_tmp);
@@ -603,7 +611,7 @@ pub fn cmd_model(args: &[String]) -> i32 {
             } else {
                 spec.config_url.to_string()
             };
-            let cfg_tmp = dest.join(format!(".engram_cfg_{}.tmp", pid));
+            let cfg_tmp = dest.join(format!(".dotengram_cfg_{}.tmp", pid));
             let cfg_final = dest.join(spec.config_filename);
             let mut config_pulled = false;
             if download_http(&cfg_url, &cfg_tmp) {

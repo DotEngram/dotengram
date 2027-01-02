@@ -11,9 +11,9 @@ from dotengram import EngramCLI, EngramCartridge
 
 cli = EngramCLI("engram")
 cli.remember(".dotengram/blocks.jsonl", "api_tls", "Enforce TLS 1.3 on port 8443.")
-cli.compile(".dotengram/blocks.jsonl", ".dotengram/project.engram")
+cli.compile(".dotengram/blocks.jsonl", ".dotengram/project.dotengram")
 
-cart = EngramCartridge.open(".dotengram/project.engram")
+cart = EngramCartridge.open(".dotengram/project.dotengram")
 res = cart.enrich("What TLS version is required?")
 print(res["blocks"])
 cart.close()

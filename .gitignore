@@ -3,6 +3,7 @@
 /dotengram.exe
 /engram
 /engram.exe
+*.dotengram
 *.engram
 *.kvc
 *.tmp

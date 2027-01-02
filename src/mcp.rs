@@ -769,7 +769,20 @@ fn handle_polish_plan(
             return;
         };
         let base = home.join(".dotengram");
-        (base.join("me.jsonl"), Some(base.join("me.engram")))
+        let me_c = {
+            let primary = base.join("me.dotengram");
+            if primary.is_file() {
+                primary
+            } else {
+                let legacy = base.join("me.engram");
+                if legacy.is_file() {
+                    legacy
+                } else {
+                    primary
+                }
+            }
+        };
+        (base.join("me.jsonl"), Some(me_c))
     } else {
         (jsonl_path.to_path_buf(), cart_path.map(Path::to_path_buf))
     };
@@ -862,7 +875,7 @@ fn handle_enrich(
         }
     }
 
-    // Dual-layer retrieval: always stack personal `~/.dotengram/me.engram` when present & distinct.
+    // Dual-layer retrieval: always stack personal `~/.dotengram/me.dotengram` when present & distinct.
     let (_, personal_hits) = search_personal_layer(
         cp,
         bm,

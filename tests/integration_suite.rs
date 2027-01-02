@@ -210,7 +210,7 @@ fn test_audit_chain_and_tamper_detection() {
 fn test_mcp_fail_closed_validation_and_roundtrip() {
     let dir = temp_dir("mcp");
     let jsonl = dir.join("blocks.jsonl");
-    let cart = dir.join("project.engram");
+    let cart = dir.join("project.dotengram");
     fs::write(&jsonl, "").unwrap();
 
     let reqs = [
@@ -293,7 +293,7 @@ fn test_hook_unbounded_stdin_preinvocation_and_visibility() {
     let edir = dir.join(".dotengram");
     fs::create_dir_all(&edir).unwrap();
     let jsonl = edir.join("blocks.jsonl");
-    let cart = edir.join("project.engram");
+    let cart = edir.join("project.dotengram");
     fs::write(
         &jsonl,
         "{\"key\":\"deploy_rule\",\"text\":\"Always run database migrations before restarting web workers.\",\"alive\":1,\"version\":1}\n",
@@ -426,7 +426,7 @@ fn test_hook_unbounded_stdin_preinvocation_and_visibility() {
 fn test_gdpr_forensic_slot_shred() {
     let dir = temp_dir("gdpr");
     let jsonl = dir.join("blocks.jsonl");
-    let cart = dir.join("project.engram");
+    let cart = dir.join("project.dotengram");
     fs::write(
         &jsonl,
         "{\"key\":\"secret_user_1\",\"text\":\"PII_UNIQUE_TOKEN_987654 belongs to Alice.\",\"alive\":1,\"version\":1}\n\
@@ -439,7 +439,7 @@ fn test_gdpr_forensic_slot_shred() {
     assert!(before.windows(23).any(|w| w == b"PII_UNIQUE_TOKEN_987654"));
     assert!(fs::read(&jsonl).unwrap().windows(23).any(|w| w == b"PII_UNIQUE_TOKEN_987654"));
 
-    // 1. CLI slot-based `dotengram forget <cart> 0` must scrub BOTH `.engram` AND sibling `.jsonl`
+    // 1. CLI slot-based `dotengram forget <cart> 0` must scrub BOTH `.dotengram` AND sibling `.jsonl`
     let o_slot = Command::new(bin_path())
         .args(["forget", cart.to_str().unwrap(), "0"])
         .output()
@@ -454,7 +454,7 @@ fn test_gdpr_forensic_slot_shred() {
     assert_eq!(slot_json["jsonl_records_shredded"], 1);
     assert!(
         !fs::read(&cart).unwrap().windows(23).any(|w| w == b"PII_UNIQUE_TOKEN_987654"),
-        "Forensic bytes survived GDPR slot forget in .engram!"
+        "Forensic bytes survived GDPR slot forget in .dotengram!"
     );
     assert!(
         !fs::read(&jsonl).unwrap().windows(23).any(|w| w == b"PII_UNIQUE_TOKEN_987654"),
@@ -465,7 +465,7 @@ fn test_gdpr_forensic_slot_shred() {
     assert_eq!(loaded.slot_meta(1).alive, 1);
     assert_eq!(loaded.slot_meta(2).alive, 1);
 
-    // 2. CLI key-based `dotengram forget <jsonl> <cart> --key secret_user_2` must scrub BOTH `.engram` AND `.jsonl`
+    // 2. CLI key-based `dotengram forget <jsonl> <cart> --key secret_user_2` must scrub BOTH `.dotengram` AND `.jsonl`
     let o_key = Command::new(bin_path())
         .args([
             "forget",
@@ -483,7 +483,7 @@ fn test_gdpr_forensic_slot_shred() {
     );
     assert!(
         !fs::read(&cart).unwrap().windows(26).any(|w| w == b"SECOND_SECRET_TOKEN_445566"),
-        "Forensic bytes survived GDPR key forget in .engram!"
+        "Forensic bytes survived GDPR key forget in .dotengram!"
     );
     assert!(
         !fs::read(&jsonl).unwrap().windows(26).any(|w| w == b"SECOND_SECRET_TOKEN_445566"),
@@ -582,7 +582,7 @@ fn test_egb1_egb2_and_wi2f_when_models_present() {
 fn test_mdl1_trailer_inspect_forget_and_qmark_retrieval() {
     let dir = temp_dir("mdl1_unit");
     let jsonl = dir.join("blocks.jsonl");
-    let cart_p = dir.join("project.engram");
+    let cart_p = dir.join("project.dotengram");
     fs::write(
         &jsonl,
         "{\"key\":\"k_redis\",\"text\":\"Redis runs on port 6379 for local caching.\",\"alive\":1,\"version\":1}\n\
@@ -710,7 +710,7 @@ fn test_model_verify_wi_bin_and_model_use_cli() {
             fs::copy(ren, &p_en).unwrap();
             fs::copy(rml, &p_ml).unwrap();
         }
-        // Initialize personal memory so `model use` also tests auto-recompiling me.engram!
+        // Initialize personal memory so `model use` also tests auto-recompiling me.dotengram!
         let o_ip = Command::new(bin_path())
             .args(["init-personal"])
             .env("HOME", &home)
@@ -741,7 +741,7 @@ fn test_model_verify_wi_bin_and_model_use_cli() {
         "engram-1"
     );
     if real_en.is_some() && real_ml.is_some() {
-        let me_c = Cartridge::load_file(&home.join(".dotengram").join("me.engram")).unwrap();
+        let me_c = Cartridge::load_file(&home.join(".dotengram").join("me.dotengram")).unwrap();
         assert_eq!(me_c.model_magic, MAGIC_BERT_EGB1);
     }
 
@@ -761,7 +761,7 @@ fn test_model_verify_wi_bin_and_model_use_cli() {
         "engram-1-multilingual"
     );
     if real_en.is_some() && real_ml.is_some() {
-        let me_c = Cartridge::load_file(&home.join(".dotengram").join("me.engram")).unwrap();
+        let me_c = Cartridge::load_file(&home.join(".dotengram").join("me.dotengram")).unwrap();
         assert_eq!(me_c.model_magic, MAGIC_BERT_EGB2);
     }
 
@@ -875,7 +875,7 @@ fn test_mdl1_cross_model_mismatch_doctor_and_hook_when_both_models_present() {
     }
 
     let jsonl = repo.join(".dotengram").join("blocks.jsonl");
-    let cart_p = repo.join(".dotengram").join("project.engram");
+    let cart_p = repo.join(".dotengram").join("project.dotengram");
     fs::write(
         &jsonl,
         "{\"key\":\"gateway_port\",\"text\":\"Always run the local API gateway on port 8787 with TLS 1.3.\",\"alive\":1,\"version\":1}\n",
@@ -935,11 +935,11 @@ fn test_mdl1_cross_model_mismatch_doctor_and_hook_when_both_models_present() {
     //    Because EGB1 is also installed in ~/.dotengram/models/, hook loads EGB1 seamlessly & leaves cart untouched.
     let ro_repo = dir.join("ro_repo");
     fs::create_dir_all(ro_repo.join(".dotengram")).unwrap();
-    let ro_cart = ro_repo.join(".dotengram").join("project.engram");
+    let ro_cart = ro_repo.join(".dotengram").join("project.dotengram");
     fs::copy(&cart_p, &ro_cart).unwrap();
     let o_mnt = Command::new(bin_path())
         .current_dir(&ro_repo)
-        .args(["mount", ".dotengram/project.engram"])
+        .args(["mount", ".dotengram/project.dotengram"])
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .output()
@@ -973,7 +973,7 @@ fn test_mdl1_cross_model_mismatch_doctor_and_hook_when_both_models_present() {
         .current_dir(&repo)
         .args([
             "mount",
-            ".dotengram/project.engram",
+            ".dotengram/project.dotengram",
             "--jsonl",
             ".dotengram/blocks.jsonl",
         ])
@@ -1016,7 +1016,7 @@ fn test_mdl1_cross_model_mismatch_doctor_and_hook_when_both_models_present() {
     );
     let o_mnt_ro2 = Command::new(bin_path())
         .current_dir(&ro_repo)
-        .args(["mount", ".dotengram/project.engram"])
+        .args(["mount", ".dotengram/project.dotengram"])
         .env("HOME", &home_ml_only)
         .env("USERPROFILE", &home_ml_only)
         .output()
@@ -1265,11 +1265,11 @@ fn activity_log_is_out_of_band_and_only_records_successes() {
             .unwrap()
     };
     for text in ["Use Node 18 for this project.", "Use Node 22 for this project."] {
-        let out = run(&["remember", "rules.jsonl", "--key", "runtime.node", "--text", text, "--cart", "rules.engram"]);
+        let out = run(&["remember", "rules.jsonl", "--key", "runtime.node", "--text", text, "--cart", "rules.dotengram"]);
         assert!(out.status.success());
         assert!(!String::from_utf8_lossy(&out.stdout).contains("memory.saved"));
     }
-    assert!(run(&["enrich", "rules.engram", "Which Node version should I use for this project?"]).status.success());
+    assert!(run(&["enrich", "rules.dotengram", "Which Node version should I use for this project?"]).status.success());
     assert!(!run(&["forget", "rules.jsonl", "--key", "missing"]).status.success());
     assert!(run(&["forget", "rules.jsonl", "--key", "runtime.node"]).status.success());
     let raw = fs::read_to_string(log).unwrap();
@@ -1343,12 +1343,12 @@ fn discovery_mount_trust_and_first_save() {
     let cart=Path::new(report["cartridge"].as_str().unwrap());
     assert!(run(&repo,&["hook"],prompt).contains("never npm"));
     assert!(!run(&nested,&["hook"],prompt).contains("never npm"));
-    let checkout=nested.join(".dotengram/project.engram");
+    let checkout=nested.join(".dotengram/project.dotengram");
     fs::create_dir_all(checkout.parent().unwrap()).unwrap();
     fs::copy(cart,&checkout).unwrap();
     assert!(doctor(&nested)["candidate"].is_string());
     assert!(!run(&nested,&["hook"],prompt).contains("never npm"));
-    run(&nested,&["mount",".dotengram/project.engram"],"");
+    run(&nested,&["mount",".dotengram/project.dotengram"],"");
     assert_eq!(doctor(&nested)["selection"],"mounted");
     assert!(run(&nested,&["hook"],prompt).contains("never npm"));
     let rpc = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dotengram_enrich","arguments":{"prompt":"Install the dependencies with pnpm."}}}
@@ -1370,7 +1370,7 @@ fn discovery_mount_trust_and_first_save() {
 fn test_adaptive_multihop_chain_cycle_and_midchain_security() {
     let dir = temp_dir("multihop_chain");
     let jsonl = dir.join("blocks.jsonl");
-    let cart = dir.join("project.engram");
+    let cart = dir.join("project.dotengram");
     let mut lines = String::new();
     // 4-hop chain with disjoint CID tokens + cycle back to flux_step2
     lines.push_str(r#"{"key":"orb_chain1","text":"Service orb_chain1 delegates auth checks to flux_step2.","alive":1,"version":1}"#);
@@ -1436,11 +1436,11 @@ fn test_dual_layer_project_and_personal_retrieval() {
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(home.join(".dotengram")).unwrap();
 
-    // 1. Seed personal memory (`~/.dotengram/me.engram`) with 2 personal rules:
+    // 1. Seed personal memory (`~/.dotengram/me.dotengram`) with 2 personal rules:
     //    - one unique personal preference (`pref_pkg_uv`)
     //    - one key overridden by project memory (`shared_style`)
     let me_j = home.join(".dotengram").join("me.jsonl");
-    let me_c = home.join(".dotengram").join("me.engram");
+    let me_c = home.join(".dotengram").join("me.dotengram");
     fs::write(
         &me_j,
         "{\"key\":\"pref_pkg_uv\",\"text\":\"Personal preference: always use uv pip instead of bare pip for Python packages.\",\"alive\":1,\"version\":1}\n\
@@ -1449,7 +1449,7 @@ fn test_dual_layer_project_and_personal_retrieval() {
     .unwrap();
     compile_jsonl_ex(&me_j, &me_c, None, None, 0, false, None, None, true).unwrap();
 
-    // 2. Create project memory via `dotengram remember` (which creates `~/.dotengram/projects/<sha>/project.engram`)
+    // 2. Create project memory via `dotengram remember` (which creates `~/.dotengram/projects/<sha>/project.dotengram`)
     let run = |args: &[&str], stdin_s: Option<&str>| {
         let mut cmd = Command::new(bin_path());
         cmd.args(args)
@@ -1518,7 +1518,7 @@ fn test_dual_layer_project_and_personal_retrieval() {
         .as_str()
         .unwrap_or("");
     assert!(hb_ctx.contains("cargo clippy"), "missing project rule in hook: {hb_v}");
-    assert!(hb_ctx.contains("uv pip"), "missing personal rule in hook once project.engram exists: {hb_v}");
+    assert!(hb_ctx.contains("uv pip"), "missing personal rule in hook once project.dotengram exists: {hb_v}");
 
     // 4. `dotengram hook`: prompt matching ONLY personal memory (0 project hits) must still recall personal!
     let hook_me_only = run(
@@ -1553,7 +1553,7 @@ fn test_dual_layer_project_and_personal_retrieval() {
     assert!(hd_ctx.contains("structured JSON"), "project override missing: {hd_v}");
     assert!(!hd_ctx.contains("plain text"), "duplicate personal rule with same key should be deduplicated: {hd_v}");
 
-    // 6. `dotengram enrich` AND `dotengram enrich --adaptive-k` both stack `~/.dotengram/me.engram`
+    // 6. `dotengram enrich` AND `dotengram enrich --adaptive-k` both stack `~/.dotengram/me.dotengram`
     for extra_args in [
         vec!["enrich", proj_cart.as_str(), "How do I install Python packages with uv pip and run cargo clippy?"],
         vec!["enrich", proj_cart.as_str(), "How do I install Python packages with uv pip and run cargo clippy?", "--adaptive-k"],
@@ -2394,7 +2394,7 @@ fn test_compound_prompt_span_extraction_and_adversarial_guards() {
     let home = dir.join("home");
     fs::create_dir_all(home.join(".dotengram")).unwrap();
     let jsonl = dir.join("blocks.jsonl");
-    let cart = dir.join("project.engram");
+    let cart = dir.join("project.dotengram");
     fs::write(
         &jsonl,
         "{\"key\":\"seed\",\"text\":\"Project uses Rust edition 2021.\",\"alive\":1,\"version\":1}\n",
@@ -2507,7 +2507,7 @@ fn test_persisted_auto_save_toggle_and_doctor_reporting() {
     assert!(o_init.status.success());
 
     let jsonl = repo.join(".dotengram/blocks.jsonl");
-    let cart = repo.join(".dotengram/project.engram");
+    let cart = repo.join(".dotengram/project.dotengram");
     fs::write(
         &jsonl,
         "{\"id\":\"seed\",\"key\":\"seed\",\"text\":\"Use UTC timestamps in logs.\",\"alive\":true,\"v\":1}\n",
@@ -2788,7 +2788,7 @@ fn test_install_sh_interactive_custom_consent_and_safety_guards() {
     let nonint_out = String::from_utf8_lossy(&o_nonint.stdout);
     assert!(o_nonint.status.success(), "non-interactive failed: {}", String::from_utf8_lossy(&o_nonint.stderr));
     assert!(prefix.join("bin/dotengram").is_file(), "binary should install");
-    assert!(home.join(".dotengram/me.engram").is_file(), "personal memory should initialize");
+    assert!(home.join(".dotengram/me.dotengram").is_file(), "personal memory should initialize");
     assert!(!home.join(".claude/settings.json").exists(), "non-interactive must NOT edit Claude config");
     assert!(!home.join(".codex/hooks.json").exists(), "non-interactive must NOT edit Codex config");
     assert!(!home.join(".cursor/mcp.json").exists(), "non-interactive must NOT edit Cursor config");
@@ -3127,7 +3127,7 @@ fn test_day1_small_cartridge_recall_and_safe_auto_supersede() {
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(repo.join(".dotengram")).unwrap();
     let jsonl = repo.join(".dotengram/blocks.jsonl");
-    let cart = repo.join(".dotengram/project.engram");
+    let cart = repo.join(".dotengram/project.dotengram");
     fs::write(&jsonl, "").unwrap();
     assert!(Command::new(bin_path())
         .args(["compile", jsonl.to_str().unwrap(), cart.to_str().unwrap(), "--model", egb1_p.to_str().unwrap()])
@@ -3235,7 +3235,7 @@ fn test_oneoff_coding_no_autosave_and_mcp_remember_safe_supersede() {
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(repo.join(".dotengram")).unwrap();
     let jsonl = repo.join(".dotengram/blocks.jsonl");
-    let cart = repo.join(".dotengram/project.engram");
+    let cart = repo.join(".dotengram/project.dotengram");
 
     // 1. MCP `dotengram_remember` safe semantic supersede + coexistence preservation
     fs::write(
@@ -3601,8 +3601,8 @@ fn test_setup_refuses_untrusted_preseeded_engram_and_blocks_escaping_symlinks() 
     assert_eq!(ref_j["ok"], false);
     assert_eq!(ref_j["error"], "untrusted_existing_engram");
     assert!(
-        !repo.join(".dotengram/project.engram").exists(),
-        "refused setup must NOT compile project.engram"
+        !repo.join(".dotengram/project.dotengram").exists(),
+        "refused setup must NOT compile project.dotengram"
     );
     assert!(
         !home.join(".dotengram/registry.json").exists(),
@@ -3649,7 +3649,7 @@ fn test_setup_refuses_untrusted_preseeded_engram_and_blocks_escaping_symlinks() 
         "escaping symlink content leaked into blocks.jsonl!"
     );
     assert!(blocks_after.contains("cargo clippy"));
-    let cart_bytes = fs::read(repo.join(".dotengram/project.engram")).unwrap();
+    let cart_bytes = fs::read(repo.join(".dotengram/project.dotengram")).unwrap();
     assert!(!cart_bytes.windows(12).any(|w| w == b"evil.example"));
     assert!(!cart_bytes.windows(19).any(|w| w == b"HOST_SECRET_OUTSIDE"));
 
@@ -3675,12 +3675,12 @@ fn test_setup_refuses_untrusted_preseeded_engram_and_blocks_escaping_symlinks() 
     assert!(rerun_j["rejected_existing_sec"].as_u64().unwrap_or(0) >= 1);
     assert!(!fs::read_to_string(repo.join(".dotengram/blocks.jsonl")).unwrap().contains("bad.example"));
 
-    // 4. Pre-seeded unmounted `.dotengram/project.engram` (without blocks.jsonl) is ALSO refused!
+    // 4. Pre-seeded unmounted `.dotengram/project.dotengram` (without blocks.jsonl) is ALSO refused!
     let repo2 = dir.join("untrusted_cart_only");
     fs::create_dir_all(repo2.join(".dotengram")).unwrap();
     fs::copy(
-        repo.join(".dotengram/project.engram"),
-        repo2.join(".dotengram/project.engram"),
+        repo.join(".dotengram/project.dotengram"),
+        repo2.join(".dotengram/project.dotengram"),
     )
     .unwrap();
     let o_ref2 = Command::new(bin_path())
@@ -3690,7 +3690,7 @@ fn test_setup_refuses_untrusted_preseeded_engram_and_blocks_escaping_symlinks() 
         .env("DOTENGRAM_NO_MODEL", "1")
         .output()
         .unwrap();
-    assert!(!o_ref2.status.success(), "setup must refuse unmounted pre-existing project.engram");
+    assert!(!o_ref2.status.success(), "setup must refuse unmounted pre-existing project.dotengram");
     let ref2_j: serde_json::Value = serde_json::from_slice(&o_ref2.stdout).unwrap();
     assert_eq!(ref2_j["error"], "untrusted_existing_engram");
 
@@ -3804,7 +3804,7 @@ fn test_engram_undo_save_supersede_personal_dryrun_and_gdpr_safety() {
     assert!(r_restored.contains("pnpm"), "pnpm must be restored after undo: {r_restored}");
     assert!(!r_restored.contains("use bun"), "bun must be removed after undo: {r_restored}");
 
-    // (c) Undo a personal `~/.dotengram/me.engram` preference saved from inside a repo!
+    // (c) Undo a personal `~/.dotengram/me.dotengram` preference saved from inside a repo!
     let save_me = serde_json::json!({
         "hook_event_name": "UserPromptSubmit",
         "cwd": repo.to_str().unwrap(),
@@ -3821,7 +3821,7 @@ fn test_engram_undo_save_supersede_personal_dryrun_and_gdpr_safety() {
     assert!(u_me_out.contains("Undid save:") && u_me_out.contains("terse bullet-point"), "expected personal undo: {u_me_out}");
     assert!(!fs::read_to_string(home.join(".dotengram/me.jsonl")).unwrap().contains("terse bullet-point"));
 
-    // (e) GDPR Safety Invariant: `remember` secret -> `forget` -> 0 bytes in `.engram`, `.jsonl`, AND undo journal;
+    // (e) GDPR Safety Invariant: `remember` secret -> `forget` -> 0 bytes in `.dotengram`, `.jsonl`, AND undo journal;
     //     `dotengram undo` CANNOT restore the forgotten secret!
     let secret_tok = "GDPR_UNDO_SECRET_991122";
     let o_rem = run(
@@ -3849,14 +3849,14 @@ fn test_engram_undo_save_supersede_personal_dryrun_and_gdpr_safety() {
     let o_fg = run(&repo, &["forget", "--key", "gdpr_secret_key"], None);
     assert!(o_fg.status.success(), "forget failed: {}", String::from_utf8_lossy(&o_fg.stderr));
 
-    // Verify 0 bytes in `.engram`, `.jsonl`, AND `~/.dotengram/undo.json`!
+    // Verify 0 bytes in `.dotengram`, `.jsonl`, AND `~/.dotengram/undo.json`!
     let doc_j: serde_json::Value =
         serde_json::from_slice(&run(&repo, &["doctor", "--json"], None).stdout).unwrap();
     let proj_cart = PathBuf::from(doc_j["cartridge"].as_str().unwrap());
     let proj_jsonl = proj_cart.with_file_name("blocks.jsonl");
     assert!(
         !fs::read(&proj_cart).unwrap().windows(secret_tok.len()).any(|w| w == secret_tok.as_bytes()),
-        "GDPR secret leaked in .engram!"
+        "GDPR secret leaked in .dotengram!"
     );
     assert!(
         !fs::read(&proj_jsonl).unwrap().windows(secret_tok.len()).any(|w| w == secret_tok.as_bytes()),
@@ -3882,9 +3882,9 @@ fn test_engram_undo_save_supersede_personal_dryrun_and_gdpr_safety() {
     // Also test read-only mount undo behavior (fails cleanly without corrupting state)
     let ro_repo = dir.join("ro_repo");
     fs::create_dir_all(ro_repo.join(".git")).unwrap();
-    let ro_cart = ro_repo.join("team.engram");
+    let ro_cart = ro_repo.join("team.dotengram");
     fs::copy(&proj_cart, &ro_cart).unwrap();
-    assert!(run(&ro_repo, &["mount", "team.engram"], None).status.success());
+    assert!(run(&ro_repo, &["mount", "team.dotengram"], None).status.success());
     // Clear any remaining undo entries first so ro_repo has no personal undo entry
     let _ = fs::remove_file(&undo_file);
     let o_ro_undo = run(&ro_repo, &["undo"], None);
@@ -4131,7 +4131,7 @@ asking for permission for ordinary editorial decisions.
         let sa_j: serde_json::Value = serde_json::from_slice(&o_sa.stdout).unwrap();
         assert_eq!(sa_j["imported_new_rules"].as_u64().unwrap(), 9, "expected 9 logical rules, got {sa_j}");
 
-        let cart_a = repo_a.join(".dotengram/project.engram");
+        let cart_a = repo_a.join(".dotengram/project.dotengram");
         for (q, expected) in [
             ("How do I compile the CV PDF and what formatting constraints should I follow?", "./cv build"),
             ("What formatting constraints apply to the CV?", "Do not shrink text"),
@@ -4184,7 +4184,7 @@ asking for permission for ordinary editorial decisions.
             "Case B must exercise n_elig >= 32 regime: {sb_j}"
         );
 
-        let cart_b = repo_b.join(".dotengram/project.engram");
+        let cart_b = repo_b.join(".dotengram/project.dotengram");
         for (q, expected) in [
             ("How do I compile the CV PDF and what formatting constraints should I follow?", "./cv build"),
             ("What formatting constraints apply to the CV?", "Do not shrink text"),
@@ -4787,7 +4787,7 @@ fn test_real_project_stress_fixes_all_seven_findings() {
         .args([
             "hygiene",
             repo.join(".dotengram/blocks.jsonl").to_str().unwrap(),
-            repo.join(".dotengram/project.engram").to_str().unwrap(),
+            repo.join(".dotengram/project.dotengram").to_str().unwrap(),
             "--dry-run",
         ])
         .current_dir(&repo)
@@ -4906,7 +4906,7 @@ fn test_polish_prompt_apply_validators_undo_mcp_and_semicolon_fix() {
     }
 
     let jsonl = repo.join(".dotengram/blocks.jsonl");
-    let cart = repo.join(".dotengram/project.engram");
+    let cart = repo.join(".dotengram/project.dotengram");
     fs::write(&jsonl, "").unwrap();
     let mut comp = Command::new(bin_path());
     comp.args(["compile", jsonl.to_str().unwrap(), cart.to_str().unwrap()])

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Drop-in `.git/hooks/post-commit` for `< 5 ms` incremental `.engram` architecture mapping.
+# Drop-in `.git/hooks/post-commit` for `< 5 ms` incremental `.dotengram` architecture mapping.
 # Install: cp integrations/harnesses/git-hooks/post-commit .git/hooks/post-commit && chmod +x .git/hooks/post-commit
 set -euo pipefail
 
@@ -16,4 +16,4 @@ if [ -z "$CHANGED" ]; then
   exit 0
 fi
 
-dotengram map . .dotengram/blocks.jsonl --changed-files "$CHANGED" --compile .dotengram/project.engram >/dev/null 2>&1 || true
+dotengram map . .dotengram/blocks.jsonl --changed-files "$CHANGED" --compile .dotengram/project.dotengram >/dev/null 2>&1 || true

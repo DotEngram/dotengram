@@ -1,10 +1,10 @@
-"""Zero-Dependency Python SDK for `.engram` (SQLite for LLM Memory).
+"""Zero-Dependency Python SDK for `.dotengram` (SQLite for LLM Memory).
 
 Wraps the single-file pure-Rust `dotengram` CLI binary with zero third-party dependencies.
 
 3-line usage:
     from dotengram import Engram
-    mem = Engram("./.dotengram/project.engram")
+    mem = Engram("./.dotengram/project.dotengram")
     prompt = mem.enrich("Why is my retry header stripped on redirect?")
 """
 
@@ -64,7 +64,7 @@ class Engram:
         cartridge_path: Optional[str | Path] = None,
         sig_path: Optional[str | Path] = None,
     ) -> bool:
-        """Verify an Ed25519-signed `.engram` cartridge (`True` = VALID, `False` = INVALID/TAMPERED)."""
+        """Verify an Ed25519-signed `.dotengram` cartridge (`True` = VALID, `False` = INVALID/TAMPERED)."""
         target = Path(cartridge_path) if cartridge_path else self.cartridge
         args = ["verify", str(target), str(pubkey_path)]
         if sig_path:
@@ -109,9 +109,9 @@ class Engram:
         scope: Optional[str] = None,
         org_cartridge: Optional[str | Path] = None,
         org_pubkey: Optional[str | Path] = None,
-        header: str = "Verified project memory (.engram):",
+        header: str = "Verified project memory (.dotengram):",
     ) -> str:
-        """Return `user_prompt` cleanly augmented with retrieved `.engram` blocks (or unchanged on abstain/block)."""
+        """Return `user_prompt` cleanly augmented with retrieved `.dotengram` blocks (or unchanged on abstain/block)."""
         res = self.retrieve(
             user_prompt,
             dir_scope=dir_scope,
@@ -179,7 +179,7 @@ class Engram:
         return res
 
     def compile(self, *, genswap_dir: Optional[str | Path] = None, genswap_prefix: str = "project") -> Dict[str, Any]:
-        """Compile human-readable `.dotengram/blocks.jsonl` into a binary `.engram` cartridge in milliseconds."""
+        """Compile human-readable `.dotengram/blocks.jsonl` into a binary `.dotengram` cartridge in milliseconds."""
         args = ["compile", str(self.jsonl), str(self.cartridge)]
         if self.model:
             args += ["--model", str(self.model)]
@@ -196,5 +196,5 @@ class Engram:
         return self._run_json(["ci-check", str(self.jsonl)], check=False)
 
     def doctor(self, repo_dir: str | Path = ".") -> Dict[str, Any]:
-        """Verify active `.engram` rules and cartridge health."""
+        """Verify active `.dotengram` rules and cartridge health."""
         return self._run_json(["doctor", str(repo_dir), "--json"], check=False)
