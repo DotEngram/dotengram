@@ -957,6 +957,21 @@ pub fn contradict_score_pair_ex(
     (0.0, "disjoint")
 }
 
+pub fn build_corpus_df(texts: &[&str]) -> CorpusDf {
+    let mut cdf = CorpusDf::default();
+    for &text in texts.iter().take(256) {
+        if text.is_empty() {
+            continue;
+        }
+        let df_f = extract_feat(text);
+        for h in df_f.stem_h {
+            cdf.add_stem(h);
+        }
+        cdf.live_docs += 1;
+    }
+    cdf
+}
+
 pub fn contradict_score_pair(
     old_key: &str,
     old_text: &str,

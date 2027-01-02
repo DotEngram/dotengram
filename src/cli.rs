@@ -44,6 +44,7 @@ Usage:\n\
   {p} remember <blocks.jsonl> <key> \"<text>\" [--valid-from <d>] [--valid-until <d>] [--scope <t1,t2>] [--cart <out.engram>]\n\
   {p} forget <cart.engram> <slot_id>  |  {p} forget <blocks.jsonl> [cart.engram] --key <key>\n\
   {p} undo [repo_dir] [--cart <cart.engram>] [--jsonl <blocks.jsonl>] [--dry-run] [--json]\n\
+  {p} polish [repo_dir] [--prompt|--apply <patch.json|->] [--all] [--personal] [--dry-run] [--yes] [--json]\n\
   {p} fleet-forget --root <dir> --id <pattern> --sign-key <sk> --cert-out <cert.json>\n\
   {p} inspect <cart.engram> [--json] [--as-of <d>] [--pubkey <pub.key>]\n\
   {p} diff <old> <new> [--json] [--as-of <d>]\n\
@@ -850,6 +851,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 }
             }
         }
+        "polish" => crate::polish::cmd_polish(&args[2..]),
         "undo" => {
             let mut dir = ".";
             let mut cart_p: Option<&str> = None;

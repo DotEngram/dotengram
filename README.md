@@ -105,6 +105,8 @@ dotengram disconnect                         # Cleanly remove DotEngram hooks, M
 dotengram setup                              # Optional import of existing project instructions
 dotengram remember --key auth --text "..."   # Save a rule (updates & checks conflicts)
 dotengram undo                               # Undo the last saved or superseded memory (--dry-run previews)
+dotengram polish --prompt                    # Opt-in Audit Packet to clean keys/duplicates (preserves language)
+dotengram polish --apply patch.json          # Review diff (polarity/token checks) & apply with 1-step undo
 dotengram forget --key auth                  # Permanently shred a rule from .engram + .jsonl + undo journal (0 bytes left)
 dotengram save                               # Manually snapshot session context for a fresh chat
 dotengram resume                             # Manually load a saved session handoff slot

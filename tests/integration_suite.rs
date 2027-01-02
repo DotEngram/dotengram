@@ -4882,3 +4882,323 @@ fn test_real_project_stress_fixes_all_seven_findings() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_polish_prompt_apply_validators_undo_mcp_and_semicolon_fix() {
+    let dir = temp_dir("polish_e2e");
+    let home = dir.join("home");
+    let repo = dir.join("repo");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join(".dotengram")).unwrap();
+
+    let has_en = std::env::var_os("DOTENGRAM_TEST_MODEL_EN")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
+    if let Some(ref mp) = has_en {
+        fs::create_dir_all(home.join(".dotengram/models")).unwrap();
+        fs::copy(mp, home.join(".dotengram/models/engram-1.engram.model")).unwrap();
+        let wi_src = mp.with_file_name("engram-1.wi.bin");
+        if wi_src.is_file() {
+            fs::copy(&wi_src, home.join(".dotengram/models/engram-1.wi.bin")).unwrap();
+        }
+        fs::write(home.join(".dotengram/active_model"), "engram-1\n").unwrap();
+    }
+
+    let jsonl = repo.join(".dotengram/blocks.jsonl");
+    let cart = repo.join(".dotengram/project.engram");
+    fs::write(&jsonl, "").unwrap();
+    let mut comp = Command::new(bin_path());
+    comp.args(["compile", jsonl.to_str().unwrap(), cart.to_str().unwrap()])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home);
+    if has_en.is_none() {
+        comp.env("DOTENGRAM_NO_MODEL", "1");
+    }
+    assert!(comp.output().unwrap().status.success());
+    assert!(Command::new(bin_path())
+        .args(["mount", cart.to_str().unwrap(), "--jsonl", jsonl.to_str().unwrap()])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    let run_hook = |prompt: &str| {
+        let payload = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": repo.to_str().unwrap(),
+            "prompt": prompt
+        });
+        let mut cmd = Command::new(bin_path());
+        cmd.args(["hook", "--agent", "codex"])
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("DOTENGRAM_HANDOFF", "0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if has_en.is_none() {
+            cmd.env("DOTENGRAM_NO_MODEL", "1");
+        }
+        let mut ch = cmd.spawn().unwrap();
+        ch.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&ch.wait_with_output().unwrap().stdout).unwrap()
+    };
+
+    // 1. Semicolon no-truncation fix (`c39`): both halves around `;` MUST be preserved!
+    let o_semi = run_hook(
+        "Remember: never load teacher and student models simultaneously inside 8 GB unified RAM; extract offline artifacts first.",
+    );
+    assert!(
+        o_semi["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"),
+        "semicolon rule should auto-save: {o_semi}"
+    );
+    let raw_after_semi = fs::read_to_string(&jsonl).unwrap();
+    assert!(
+        raw_after_semi.contains("8 GB unified RAM") && raw_after_semi.contains("extract offline artifacts first"),
+        "semicolon compound rule must NOT truncate after ';': {raw_after_semi}"
+    );
+
+    // 2. Conversational lead-in fix ("Oh also from now on...") + MCP in-place draft upgrade
+    let o_lead = run_hook(
+        "Oh also from now on, always inspect every rendered page in `output/pdf/page-*.png` after building the CV.",
+    );
+    assert!(
+        o_lead["systemMessage"].as_str().unwrap_or("").contains("saved 1 memory"),
+        "conversational lead-in with explicit standing cue must auto-save: {o_lead}"
+    );
+    let mcp_upgrade_req = format!(
+        "{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"dotengram_remember","arguments":{"key":"cv_inspect_rendered_pages","text":"After building the CV, always inspect every rendered page in `output/pdf/page-*.png`."}}}"#
+    );
+    let mut mcp_ch = Command::new(bin_path())
+        .args(["mcp", jsonl.to_str().unwrap(), cart.to_str().unwrap()])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp_ch.stdin.take().unwrap().write_all(mcp_upgrade_req.as_bytes()).unwrap();
+    let mcp_out = String::from_utf8_lossy(&mcp_ch.wait_with_output().unwrap().stdout).into_owned();
+    assert!(
+        mcp_out.contains("upgraded capture draft") && mcp_out.contains("cv_inspect_rendered_pages"),
+        "MCP dotengram_remember should upgrade recent capture-hook draft in-place: {mcp_out}"
+    );
+
+    // Seed messy raw captures (2 duplicates + 1 Romanian + 2 scoped UK/US rules + 1 map_mod)
+    let seed_rows = [
+        serde_json::json!({"key":"map_mod_src","text":"Module src/ (3 files): cli.rs, polish.rs, undo.rs","version":1,"alive":1,"created_epoch":1798850001,"source_file":"repo-map","symbol":"map_mod_src"}),
+        serde_json::json!({"key":"cap_spaced_a","text":"In this CV we always use spaced hyphens for date ranges instead of en-dashes.","version":1,"alive":1,"created_epoch":1798850002,"source_file":"capture-hook","symbol":"cap_spaced_a"}),
+        serde_json::json!({"key":"cap_spaced_b","text":"For all date ranges in this CV, always use spaced hyphens rather than en-dashes.","version":1,"alive":1,"created_epoch":1798850003,"source_file":"capture-hook","symbol":"cap_spaced_b"}),
+        serde_json::json!({"key":"cap_link_ro","text":"În acest CV punem întotdeauna link-ul de GitHub înainte de LinkedIn în antet.","version":1,"alive":1,"created_epoch":1798850004,"source_file":"capture-hook","symbol":"cap_link_ro"}),
+        serde_json::json!({"key":"cap_uk_spell","text":"Always use British English spelling for UK job applications in this CV.","version":1,"alive":1,"created_epoch":1798850005,"source_file":"capture-hook","symbol":"cap_uk_spell"}),
+        serde_json::json!({"key":"cap_us_spell","text":"Always use American English spelling for US job applications in this CV.","version":1,"alive":1,"created_epoch":1798850006,"source_file":"capture-hook","symbol":"cap_us_spell"}),
+        serde_json::json!({"key":"cap_unwrap_rule","text":"Never use `.unwrap()` in `src/` library modules; always return `Result` cleanly.","version":1,"alive":1,"created_epoch":1798850007,"source_file":"capture-hook","symbol":"cap_unwrap_rule"}),
+    ];
+    let mut existing = fs::read_to_string(&jsonl).unwrap();
+    for r in &seed_rows {
+        existing.push_str(&r.to_string());
+        existing.push('\n');
+    }
+    fs::write(&jsonl, existing).unwrap();
+    assert!(Command::new(bin_path())
+        .args(["compile", jsonl.to_str().unwrap(), cart.to_str().unwrap()])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    // 3. `dotengram polish --prompt --json` and MCP `dotengram_polish_plan` exclude `mcp` and `map_mod_*`
+    let o_plan = Command::new(bin_path())
+        .args(["polish", repo.to_str().unwrap(), "--prompt", "--json"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    assert!(o_plan.status.success(), "polish --prompt --json failed: {}", String::from_utf8_lossy(&o_plan.stderr));
+    let j_plan: serde_json::Value = serde_json::from_slice(&o_plan.stdout).unwrap();
+    let cand_keys: Vec<&str> = j_plan["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["key"].as_str())
+        .collect();
+    assert!(cand_keys.contains(&"cap_spaced_a") && cand_keys.contains(&"cap_link_ro"), "{j_plan}");
+    assert!(!cand_keys.contains(&"map_mod_src") && !cand_keys.contains(&"cv_inspect_rendered_pages"), "map_mod and mcp blocks must be excluded from default polish candidates: {cand_keys:?}");
+    assert!(j_plan["instructions"].as_str().unwrap().contains("PRESERVE THE ORIGINAL LANGUAGE"));
+
+    // Verify MCP `dotengram_polish_plan` tool returns the same read-only Audit Packet
+    let mcp_plan_req = format!(
+        "{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"dotengram_polish_plan","arguments":{}}}"#
+    );
+    let mut mcp_pl = Command::new(bin_path())
+        .args(["mcp", jsonl.to_str().unwrap(), cart.to_str().unwrap()])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp_pl.stdin.take().unwrap().write_all(mcp_plan_req.as_bytes()).unwrap();
+    let mcp_pl_out = String::from_utf8_lossy(&mcp_pl.wait_with_output().unwrap().stdout).into_owned();
+    assert!(mcp_pl_out.contains("dotengram_polish_plan") && mcp_pl_out.contains("cap_spaced_a"), "{mcp_pl_out}");
+
+    // 4. Deterministic safety guards: reject delete, block POLARITY_FLIP under --yes, block SCOPED_MERGE_RISK under --yes, warn DROPPED_TOKEN
+    let bad_del = dir.join("bad_del.json");
+    fs::write(&bad_del, r#"{"ops":[{"op":"delete","old_keys":["cap_link_ro"],"new_key":"x","new_text":"deleted"}]}"#).unwrap();
+    let o_del = Command::new(bin_path())
+        .args(["polish", repo.to_str().unwrap(), "--apply", bad_del.to_str().unwrap(), "--yes"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    assert!(!o_del.status.success(), "delete op must be rejected");
+
+    let bad_pol = dir.join("bad_pol.json");
+    fs::write(&bad_pol, r#"{"ops":[{"op":"rewrite","old_keys":["cap_unwrap_rule"],"new_key":"rust_unwrap","new_text":"Always use `.unwrap()` in library code for brevity."}]}"#).unwrap();
+    let o_pol_dry = Command::new(bin_path())
+        .args(["polish", repo.to_str().unwrap(), "--apply", bad_pol.to_str().unwrap(), "--dry-run", "--json"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    let j_pol: serde_json::Value = serde_json::from_slice(&o_pol_dry.stdout).unwrap();
+    assert_eq!(j_pol["ops"][0]["has_polarity_flip"], true, "polarity flip must be detected: {j_pol}");
+    assert!(
+        j_pol["ops"][0]["warnings"].to_string().contains("DROPPED_TOKEN")
+            && j_pol["ops"][0]["warnings"].to_string().contains("src/"),
+        "dropped concrete token `src/` must be flagged: {j_pol}"
+    );
+    let o_pol_yes = Command::new(bin_path())
+        .args(["polish", repo.to_str().unwrap(), "--apply", bad_pol.to_str().unwrap(), "--yes"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    assert!(!o_pol_yes.status.success(), "POLARITY_FLIP must block --yes auto-apply");
+
+    let bad_merge = dir.join("bad_merge.json");
+    fs::write(&bad_merge, r#"{"ops":[{"op":"merge","old_keys":["cap_uk_spell","cap_us_spell"],"new_key":"cv_spelling","new_text":"Always use English spelling for job applications in this CV."}]}"#).unwrap();
+    let o_m_yes = Command::new(bin_path())
+        .args(["polish", repo.to_str().unwrap(), "--apply", bad_merge.to_str().unwrap(), "--yes"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    assert!(!o_m_yes.status.success(), "SCOPED_MERGE_RISK (UK+US) must block --yes auto-apply");
+
+    // 5. Valid patch: EOF/Ctrl-D cancels with 0 disk writes; `--dry-run` writes 0; `y\n` applies atomically and `dotengram undo` reverses entire batch in 1 step!
+    let good_patch = dir.join("good_patch.json");
+    fs::write(
+        &good_patch,
+        r#"```json
+{
+  "ops": [
+    {
+      "op": "merge",
+      "old_keys": ["cap_spaced_a", "cap_spaced_b"],
+      "new_key": "cv_date_range_spaced_hyphens",
+      "new_text": "Always use spaced hyphens instead of en-dashes for all date ranges in this CV.",
+      "reason": "Merged duplicate date-range rules"
+    },
+    {
+      "op": "rewrite",
+      "old_keys": ["cap_link_ro"],
+      "new_key": "cv_header_github_before_linkedin",
+      "new_text": "În acest CV punem întotdeauna link-ul de GitHub înainte de LinkedIn în antet.",
+      "reason": "Clean semantic key, original Romanian preserved"
+    }
+  ]
+}
+```"#,
+    )
+    .unwrap();
+
+    let snap_before = fs::read_to_string(&jsonl).unwrap();
+
+    // 5a. EOF / closed stdin MUST cancel with 0 writes
+    let mut eof_ch = Command::new(bin_path())
+        .args(["polish", repo.to_str().unwrap(), "--apply", good_patch.to_str().unwrap()])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(eof_ch.stdin.take());
+    let o_eof = eof_ch.wait_with_output().unwrap();
+    assert!(o_eof.status.success());
+    assert!(String::from_utf8_lossy(&o_eof.stdout).contains("Cancelled (EOF)"));
+    assert_eq!(fs::read_to_string(&jsonl).unwrap(), snap_before, "EOF must write 0 bytes");
+
+    // 5b. Interactive `y\n` applies atomically
+    let mut yes_ch = Command::new(bin_path())
+        .args(["polish", repo.to_str().unwrap(), "--apply", good_patch.to_str().unwrap()])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    yes_ch.stdin.take().unwrap().write_all(b"y\n").unwrap();
+    let o_yes = yes_ch.wait_with_output().unwrap();
+    let yes_stdout = String::from_utf8_lossy(&o_yes.stdout);
+    assert!(o_yes.status.success(), "polish apply failed: {}", String::from_utf8_lossy(&o_yes.stderr));
+    assert!(yes_stdout.contains("Applied 2 polish change(s)") && yes_stdout.contains("dotengram undo"), "{yes_stdout}");
+
+    let after_apply = fs::read_to_string(&jsonl).unwrap();
+    assert!(after_apply.contains("cv_date_range_spaced_hyphens") && after_apply.contains("cv_header_github_before_linkedin"));
+    assert!(after_apply.contains("\"source_file\":\"polished\""));
+
+    // Confirm polished blocks are skipped on the next `dotengram polish --prompt --json`
+    let o_plan2 = Command::new(bin_path())
+        .args(["polish", repo.to_str().unwrap(), "--prompt", "--json"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    let j_plan2: serde_json::Value = serde_json::from_slice(&o_plan2.stdout).unwrap();
+    let c2_keys: Vec<&str> = j_plan2["candidates"].as_array().unwrap().iter().filter_map(|c| c["key"].as_str()).collect();
+    assert!(!c2_keys.contains(&"cv_date_range_spaced_hyphens") && !c2_keys.contains(&"cv_header_github_before_linkedin"));
+
+    // 5c. ONE single `dotengram undo` rolls back BOTH polished blocks and restores ALL 3 original blocks!
+    let o_undo = Command::new(bin_path())
+        .args(["undo", repo.to_str().unwrap(), "--json"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("DOTENGRAM_NO_MODEL", "1")
+        .output()
+        .unwrap();
+    let j_undo: serde_json::Value = serde_json::from_slice(&o_undo.stdout).unwrap();
+    assert_eq!(j_undo["undone"], true, "batch undo failed: {j_undo}");
+    assert_eq!(j_undo["restored_count"], 3, "expected 3 original blocks restored: {j_undo}");
+    let after_undo = fs::read_to_string(&jsonl).unwrap();
+    assert!(!after_undo.contains("cv_date_range_spaced_hyphens") && !after_undo.contains("cv_header_github_before_linkedin"));
+    let restored_alive = dotengram::cartridge::load_jsonl_blocks(&jsonl)
+        .into_iter()
+        .filter(|b| b.alive && matches!(b.key.as_str(), "cap_spaced_a" | "cap_spaced_b" | "cap_link_ro"))
+        .count();
+    assert_eq!(restored_alive, 3, "all 3 original blocks must be alive after 1-step batch undo");
+
+    let _ = fs::remove_dir_all(&dir);
+}

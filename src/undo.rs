@@ -52,13 +52,14 @@ pub struct UndoEntry {
     pub added_key: String,
     pub added_version: i32,
     pub added_preview: String,
+    pub extra_added: Vec<UndoRetired>,
     pub retired: Vec<UndoRetired>,
 }
 
 impl UndoEntry {
     fn to_json(&self) -> Value {
         let ret: Vec<Value> = self.retired.iter().map(UndoRetired::to_json).collect();
-        json!({
+        let mut obj = json!({
             "epoch": self.epoch,
             "jsonl_path": self.jsonl_path,
             "cart_path": self.cart_path,
@@ -66,12 +67,22 @@ impl UndoEntry {
             "added_version": self.added_version,
             "added_preview": self.added_preview,
             "retired": ret,
-        })
+        });
+        if !self.extra_added.is_empty() {
+            let ex: Vec<Value> = self.extra_added.iter().map(UndoRetired::to_json).collect();
+            obj["extra_added"] = Value::Array(ex);
+        }
+        obj
     }
 
     fn from_json(v: &Value) -> Option<Self> {
         let retired = v
             .get("retired")
+            .and_then(|r| r.as_array())
+            .map(|arr| arr.iter().filter_map(UndoRetired::from_json).collect())
+            .unwrap_or_default();
+        let extra_added = v
+            .get("extra_added")
             .and_then(|r| r.as_array())
             .map(|arr| arr.iter().filter_map(UndoRetired::from_json).collect())
             .unwrap_or_default();
@@ -82,6 +93,7 @@ impl UndoEntry {
             added_key: v.get("added_key")?.as_str()?.to_string(),
             added_version: v.get("added_version")?.as_i64()? as i32,
             added_preview: v.get("added_preview").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            extra_added,
             retired,
         })
     }
@@ -126,6 +138,10 @@ fn zero_undo_entry(e: &mut UndoEntry) {
         secure_zero(e.cart_path.as_bytes_mut());
         secure_zero(e.added_key.as_bytes_mut());
         secure_zero(e.added_preview.as_bytes_mut());
+        for a in &mut e.extra_added {
+            secure_zero(a.key.as_bytes_mut());
+            secure_zero(a.preview.as_bytes_mut());
+        }
         for r in &mut e.retired {
             secure_zero(r.key.as_bytes_mut());
             secure_zero(r.preview.as_bytes_mut());
@@ -203,6 +219,28 @@ pub fn record_undo(
     added_text: &str,
     retired: Vec<UndoRetired>,
 ) {
+    record_undo_batch(
+        jsonl_path,
+        cart_path,
+        vec![UndoRetired {
+            key: added_key.to_string(),
+            version: added_version,
+            preview: make_preview(added_text),
+        }],
+        retired,
+    );
+}
+
+/// Record a multi-block atomic batch (e.g. `dotengram polish --apply`) as one undoable step.
+pub fn record_undo_batch(
+    jsonl_path: &Path,
+    cart_path: Option<&Path>,
+    mut added: Vec<UndoRetired>,
+    retired: Vec<UndoRetired>,
+) {
+    if added.is_empty() {
+        return;
+    }
     let Some((undo_file, lock_file)) = undo_paths() else {
         return;
     };
@@ -212,13 +250,15 @@ pub fn record_undo(
     let _lock = FileLock::open(&lock_file, true, false).ok();
     let mut entries = load_undo_entries(&undo_file);
     let cart_str = cart_path.map(canonical_string).unwrap_or_default();
+    let first = added.remove(0);
     entries.push(UndoEntry {
         epoch: now_epoch(),
         jsonl_path: canonical_string(jsonl_path),
         cart_path: cart_str,
-        added_key: added_key.to_string(),
-        added_version,
-        added_preview: make_preview(added_text),
+        added_key: first.key,
+        added_version: first.version,
+        added_preview: first.preview,
+        extra_added: added,
         retired,
     });
     if entries.len() > MAX_UNDO_ENTRIES {
@@ -259,7 +299,9 @@ pub fn purge_key_from_undo(
     let mut kept = Vec::with_capacity(entries.len());
     let mut purged = 0usize;
     for mut e in entries {
-        let key_matches = e.added_key == target_key || e.retired.iter().any(|r| r.key == target_key);
+        let key_matches = e.added_key == target_key
+            || e.extra_added.iter().any(|a| a.key == target_key)
+            || e.retired.iter().any(|r| r.key == target_key);
         let scope_matches = match (&j_canon, &c_canon) {
             (None, None) => true,
             (Some(jc), None) => e.jsonl_path.is_empty() || e.jsonl_path == *jc,
@@ -308,6 +350,10 @@ pub fn purge_pattern_from_undo(pattern: &str) -> usize {
     for mut e in entries {
         let hit = e.added_key.to_ascii_lowercase().contains(&pat_low)
             || e.added_preview.to_ascii_lowercase().contains(&pat_low)
+            || e.extra_added.iter().any(|a| {
+                a.key.to_ascii_lowercase().contains(&pat_low)
+                    || a.preview.to_ascii_lowercase().contains(&pat_low)
+            })
             || e.retired.iter().any(|r| {
                 r.key.to_ascii_lowercase().contains(&pat_low)
                     || r.preview.to_ascii_lowercase().contains(&pat_low)
@@ -332,6 +378,14 @@ pub fn purge_pattern_from_undo(pattern: &str) -> usize {
 
 fn format_undo_summary(entry: &UndoEntry, dry_run: bool) -> String {
     let prefix = if dry_run { "Would undo" } else { "Undid" };
+    if !entry.extra_added.is_empty() {
+        let n_added = 1 + entry.extra_added.len();
+        let n_ret = entry.retired.len();
+        return format!(
+            "{} batch update: removed {} block(s), restored {} original block(s)",
+            prefix, n_added, n_ret
+        );
+    }
     if entry.retired.is_empty() {
         format!(
             "{} save: \"{}\" ({} v{})",
@@ -520,7 +574,9 @@ pub fn cmd_undo(
     }
 
     let summary = format_undo_summary(&entry, dry_run);
-    let action_kind = if entry.retired.is_empty() {
+    let action_kind = if !entry.extra_added.is_empty() {
+        "undo_batch"
+    } else if entry.retired.is_empty() {
         "undo_save"
     } else {
         "undo_update"
@@ -566,17 +622,25 @@ pub fn cmd_undo(
     };
 
     let mut arr = load_jsonl_blocks(&jsonl_p);
-    let before_len = arr.len();
-    let mut removed_any = false;
-    arr.retain(|b| {
-        if !removed_any && b.key == entry.added_key && b.version == entry.added_version {
-            removed_any = true;
-            false
-        } else {
-            true
-        }
-    });
-    let _ = before_len;
+    let mut targets_to_remove: Vec<(String, i32)> = Vec::with_capacity(1 + entry.extra_added.len());
+    targets_to_remove.push((entry.added_key.clone(), entry.added_version));
+    for ex in &entry.extra_added {
+        targets_to_remove.push((ex.key.clone(), ex.version));
+    }
+    let mut removed_count = 0usize;
+    for (rk, rv) in &targets_to_remove {
+        let mut removed_one = false;
+        arr.retain(|b| {
+            if !removed_one && b.key == *rk && b.version == *rv {
+                removed_one = true;
+                removed_count += 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+    let removed_any = removed_count > 0;
 
     let mut restored_count = 0usize;
     for ret in &entry.retired {

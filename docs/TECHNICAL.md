@@ -78,8 +78,8 @@ dotengram --help
 ```
 Key subcommands:
 - **Setup, Discovery & Models:** `connect`, `disconnect`, `setup`, `init-personal`, `mount`, `doctor`, `model list|info|verify|pull|use`
-- **Memory Read/Write & Lifecycle:** `remember`, `undo`, `forget`, `compile`, `enrich`, `hook [--agent <name>]`, `capture-hook`, `pending`, `approve`, `reject`, `compact`, `gc`, `hygiene`, `status`, `list`
-- **Cartridge Inspection, Sync & Handoff:** `inspect`, `diff`, `export`, `merge`, `auto-save enable|disable|status`, `handoff enable|disable|status`, `handoff <blocks> <cart>`, `save`, `resume`, `map`, `scan`, `import`, `ci-check`, `genswap`, `mcp`
+- **Memory Read/Write & Lifecycle:** `remember`, `undo`, `polish --prompt|--apply <patch.json>`, `forget`, `compile`, `enrich`, `hook [--agent <name>]`, `capture-hook`, `pending`, `approve`, `reject`, `compact`, `gc`, `hygiene`, `status`, `list`
+- **Cartridge Inspection, Sync & Handoff:** `inspect`, `diff`, `export`, `merge`, `auto-save enable|disable|status`, `handoff enable|disable|status`, `handoff <blocks> <cart>`, `save`, `resume`, `map`, `scan`, `import`, `ci-check`, `genswap`, `mcp` (exposes `dotengram_remember`, `dotengram_enrich`, `dotengram_forget`, `dotengram_save`, `dotengram_resume`, and read-only `dotengram_polish_plan`)
 - **Cryptography, Audit & Compliance:** `keygen`, `sign`, `verify`, `audit-verify`, `fleet-forget`, `verify-cert`
 
 Key environment variables:

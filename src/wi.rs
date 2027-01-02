@@ -809,7 +809,10 @@ fn is_explicit_unambiguous_standing_directive(low: &str, neural_pact: f32) -> bo
             return true;
         }
     }
-    // 2. Unambiguous explicit leading standing-rule prefixes (EN + RO/FR/DE/ES)
+    // 2. Unambiguous explicit leading standing-rule prefixes (EN + RO/FR/DE/ES),
+    //    allowing optional soft conversational lead-ins like "Hey just so you know, remember..."
+    //    or "Oh also from now on..." ONLY when immediately followed by an explicit standing cue.
+    let stripped_lead = crate::capture::strip_conversational_opener(low);
     const EXPLICIT_LEAD: &[&str] = &[
         "from now on,",
         "from now on ",
@@ -823,6 +826,9 @@ fn is_explicit_unambiguous_standing_directive(low: &str, neural_pact: f32) -> bo
         "remember:",
         "remember that ",
         "please remember that ",
+        "don't forget:",
+        "do not forget:",
+        "note to self:",
         "de acum înainte",
         "de acum inainte",
         "ține minte că ",
@@ -846,7 +852,7 @@ fn is_explicit_unambiguous_standing_directive(low: &str, neural_pact: f32) -> bo
         "regla:",
         "recuerda que ",
     ];
-    if EXPLICIT_LEAD.iter().any(|p| starts_with_ci(low, p)) {
+    if EXPLICIT_LEAD.iter().any(|p| starts_with_ci(stripped_lead, p)) {
         return true;
     }
     // 3. Explicit leading "Always/Never <verb>" already corroborated by the neural WI gate (>=0.45)
@@ -935,33 +941,38 @@ pub fn write_intent_eval(
     }
 
 
-    let has_explicit_prefix = starts_with_ci(&low, "correction:")
-        || starts_with_ci(&low, "correction -")
-        || starts_with_ci(&low, "correction \u{2014}")
-        || starts_with_ci(&low, "rule:")
-        || starts_with_ci(&low, "policy:")
-        || starts_with_ci(&low, "remember:")
-        || starts_with_ci(&low, "reminder:")
-        || starts_with_ci(&low, "important:")
-        || starts_with_ci(&low, "standing rule:")
-        || starts_with_ci(&low, "from now on")
-        || starts_with_ci(&low, "going forward")
-        || starts_with_ci(&low, "regulă:")
-        || starts_with_ci(&low, "regula:")
-        || starts_with_ci(&low, "regulă personală:")
-        || starts_with_ci(&low, "regula personala:")
-        || starts_with_ci(&low, "de acum înainte")
-        || starts_with_ci(&low, "de acum inainte")
-        || starts_with_ci(&low, "ține minte")
-        || starts_with_ci(&low, "tine minte")
-        || starts_with_ci(&low, "nu uita")
-        || starts_with_ci(&low, "règle:")
-        || starts_with_ci(&low, "désormais")
-        || starts_with_ci(&low, "ab sofort")
-        || starts_with_ci(&low, "regel:")
-        || starts_with_ci(&low, "a partir de ahora")
-        || starts_with_ci(&low, "regla:")
-        || starts_with_ci(&low, "recuerda que");
+    let low_lead = crate::capture::strip_conversational_opener(&low);
+    let has_explicit_prefix = starts_with_ci(low_lead, "correction:")
+        || starts_with_ci(low_lead, "correction -")
+        || starts_with_ci(low_lead, "correction \u{2014}")
+        || starts_with_ci(low_lead, "rule:")
+        || starts_with_ci(low_lead, "policy:")
+        || starts_with_ci(low_lead, "remember:")
+        || starts_with_ci(low_lead, "remember that ")
+        || starts_with_ci(low_lead, "reminder:")
+        || starts_with_ci(low_lead, "important:")
+        || starts_with_ci(low_lead, "note to self:")
+        || starts_with_ci(low_lead, "don't forget:")
+        || starts_with_ci(low_lead, "do not forget:")
+        || starts_with_ci(low_lead, "standing rule:")
+        || starts_with_ci(low_lead, "from now on")
+        || starts_with_ci(low_lead, "going forward")
+        || starts_with_ci(low_lead, "regulă:")
+        || starts_with_ci(low_lead, "regula:")
+        || starts_with_ci(low_lead, "regulă personală:")
+        || starts_with_ci(low_lead, "regula personala:")
+        || starts_with_ci(low_lead, "de acum înainte")
+        || starts_with_ci(low_lead, "de acum inainte")
+        || starts_with_ci(low_lead, "ține minte")
+        || starts_with_ci(low_lead, "tine minte")
+        || starts_with_ci(low_lead, "nu uita")
+        || starts_with_ci(low_lead, "règle:")
+        || starts_with_ci(low_lead, "désormais")
+        || starts_with_ci(low_lead, "ab sofort")
+        || starts_with_ci(low_lead, "regel:")
+        || starts_with_ci(low_lead, "a partir de ahora")
+        || starts_with_ci(low_lead, "regla:")
+        || starts_with_ci(low_lead, "recuerda que");
 
     // Pure-AI 3-class WI2F path (guarded by speech/sarcasm/hypothetical/attribution/risk/one-off filters)
     if let (Some(h), Some(qv)) = (head, q_vec) {
@@ -1301,7 +1312,7 @@ fn split_sentences_multilingual(text: &str) -> Vec<String> {
     while let Some((idx, ch)) = iter.next() {
         let next_idx = idx + ch.len_utf8();
         let is_cjk_or_indic_end = matches!(ch, '\u{3002}' | '\u{FF01}' | '\u{FF1F}' | '\u{0964}');
-        let is_ascii_end = matches!(ch, '.' | '!' | '?' | ';')
+        let is_ascii_end = matches!(ch, '.' | '!' | '?')
             && iter
                 .peek()
                 .map(|&(_, nc)| nc.is_whitespace())

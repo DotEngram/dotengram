@@ -111,6 +111,45 @@ pub fn starts_with_ci(s: &str, pfx: &str) -> bool {
     strip_prefix_ci(s, pfx).is_some()
 }
 
+/// Strip soft conversational lead-ins ("Hey just so you know, ", "Oh also ", "By the way, ", etc.)
+/// so standing-rule prefix detectors and preamble strippers look past harmless chat openers.
+pub fn strip_conversational_opener(s: &str) -> &str {
+    const OPENERS: &[&str] = &[
+        "hey just so you know,",
+        "hey, just so you know,",
+        "just so you know,",
+        "oh also,",
+        "oh also ",
+        "oh, also,",
+        "oh, also ",
+        "oh btw,",
+        "oh btw ",
+        "oh, btw,",
+        "by the way,",
+        "by the way ",
+        "btw,",
+        "btw ",
+        "fyi,",
+        "hey,",
+    ];
+    let mut cur = s.trim_start();
+    let mut changed = true;
+    while changed && !cur.is_empty() {
+        changed = false;
+        for &op in OPENERS {
+            if let Some(rest) = strip_prefix_ci(cur, op) {
+                let next = rest.trim_start();
+                if next.len() >= 12 {
+                    cur = next;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+    cur
+}
+
 #[inline]
 fn cap_is_word_ch(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'/'
@@ -460,12 +499,14 @@ pub fn is_personal_preference(key: &str, text: &str) -> bool {
 /// on auto-captured rules so stored memories read cleanly while preserving temporal/supersede
 /// framing ("From now on...", "Always...", "My preference is...").
 pub fn strip_capture_preamble(text: &str) -> String {
-    let mut s = text.trim();
+    let mut s = strip_conversational_opener(text.trim());
     const PREAMBLES: &[&str] = &[
         "please remember that ",
         "please remember: ",
         "remember that ",
         "remember: ",
+        "don't forget: ",
+        "do not forget: ",
         "note to self: ",
         "ține minte că ",
         "ține minte ca ",
@@ -586,7 +627,7 @@ pub fn derive_key(text: &str) -> String {
         "please never ",
         "please ",
     ];
-    let mut body = text;
+    let mut body = strip_conversational_opener(text);
     let mut stripped = true;
     while stripped && !body.is_empty() {
         stripped = false;

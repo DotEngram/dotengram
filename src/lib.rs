@@ -20,6 +20,7 @@ pub mod model_mgr;
 pub mod norm;
 pub mod ops;
 pub mod os;
+pub mod polish;
 pub mod retrieval;
 pub mod security;
 pub mod supersede;

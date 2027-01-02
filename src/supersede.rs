@@ -1313,12 +1313,44 @@ pub fn should_auto_supersede_captured_rule(
     false
 }
 
+/// Returns true if two blocks cover disjoint scopes, temporal windows, or target qualifiers
+/// (e.g. UK vs US, `pnpm` web app vs `bun` scripts, `prod` vs `staging`) and must NOT be merged.
+pub fn blocks_have_disjoint_scopes(
+    a: &crate::cartridge::JsonlBlock,
+    b: &crate::cartridge::JsonlBlock,
+) -> bool {
+    if norm_scope_for_supersede(&a.scope_tags) != norm_scope_for_supersede(&b.scope_tags) {
+        return true;
+    }
+    if crate::temporal::intervals_are_disjoint(
+        a.valid_from_epoch,
+        a.valid_until_epoch,
+        b.valid_from_epoch,
+        b.valid_until_epoch,
+    ) {
+        return true;
+    }
+    if has_disjoint_qualifiers(&a.text, &b.text) {
+        return true;
+    }
+    let qa = extract_target_qualifiers(&a.text);
+    let qb = extract_target_qualifiers(&b.text);
+    qualifiers_conflict(&qa, &qb)
+}
+
 /// Shared active-conflict detector used by both `dotengram doctor` and `dotengram hygiene`
 /// so both commands report the exact same conflict count and conflicting key pairs.
 /// Respects explicit scopes, disjoint temporal intervals, disjoint qualifiers (e.g. UK vs US,
 /// frontend vs CLI, prod vs staging), and skips auto-generated `map_mod_*` architecture rows.
 pub fn detect_active_conflicts(blks: &[crate::cartridge::JsonlBlock]) -> Vec<(String, String)> {
     let lim = blks.len().min(256);
+    let live_texts: Vec<&str> = blks
+        .iter()
+        .take(lim)
+        .filter(|b| b.alive && !b.key.starts_with("map_mod_") && !b.text.is_empty())
+        .map(|b| b.text.as_str())
+        .collect();
+    let cdf = crate::contradict::build_corpus_df(&live_texts);
     let mut pairs: Vec<(String, String)> = Vec::new();
     let mut flagged_explicit: Vec<usize> = Vec::new();
     for i in 0..lim {
@@ -1357,8 +1389,13 @@ pub fn detect_active_conflicts(blks: &[crate::cartridge::JsonlBlock]) -> Vec<(St
             if qualifiers_conflict(&qa, &qb) {
                 continue;
             }
-            let (cs, _) = crate::contradict::contradict_score_pair(
-                &bi.key, &bi.text, &bj.key, &bj.text, 0.0,
+            let (cs, _) = crate::contradict::contradict_score_pair_ex(
+                &bi.key,
+                &bi.text,
+                &bj.key,
+                &bj.text,
+                0.0,
+                Some(&cdf),
             );
             if cs >= 0.60 {
                 pairs.push((bi.key.clone(), bj.key.clone()));

@@ -372,6 +372,17 @@ pub fn cmd_mcp_stdio(jsonl_path: Option<&Path>, cart_path: Option<&Path>, model_
                                             "slot": {"type": "string"}
                                         }
                                     }
+                                },
+                                {
+                                    "name": "dotengram_polish_plan",
+                                    "description": "Read-only opt-in Audit Packet of unpolished/auto-captured memories with nearest neighbors and hygiene hints. Always preserve original language, concrete tokens, and polarity, and show the user a clear diff for approval before applying edits.",
+                                    "inputSchema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "include_all": {"type": "boolean"},
+                                            "personal": {"type": "boolean"}
+                                        }
+                                    }
                                 }
                             ]
                         }
@@ -405,7 +416,7 @@ pub fn cmd_mcp_stdio(jsonl_path: Option<&Path>, cart_path: Option<&Path>, model_
                     (src,cart_path)
                 } else {
                     let result = crate::discovery::resolve(Path::new("."),None).and_then(|loc| {
-                        if tname=="dotengram_enrich" || tname=="dotengram_resume" {
+                        if tname=="dotengram_enrich" || tname=="dotengram_resume" || tname=="dotengram_polish_plan" {
                             Ok((loc.source.unwrap_or_default(),loc.cart))
                         } else if tname=="dotengram_forget" && loc.kind=="personal" {
                             Ok((loc.source.unwrap(),loc.cart))
@@ -454,6 +465,18 @@ pub fn cmd_mcp_stdio(jsonl_path: Option<&Path>, cart_path: Option<&Path>, model_
                     ),
                     "dotengram_save" => handle_save(&id_val, args, jsonl_path, cart_path),
                     "dotengram_resume" => handle_resume(&id_val, args, jsonl_path),
+                    "dotengram_polish_plan" => handle_polish_plan(
+                        &id_val,
+                        args,
+                        jsonl_path,
+                        cart_path,
+                        mcp_bm.as_ref(),
+                        if mcp_bm.is_some() {
+                            effective_model.as_deref()
+                        } else {
+                            None
+                        },
+                    ),
                     _ => emit_rpc_error(&id_val, -32601, "Unknown tool"),
                 }
             }
@@ -587,6 +610,7 @@ fn handle_remember(
     let new_subj = crate::supersede::extract_subject_tokens(&clean);
     let mut mv = 0i32;
     let mut superseded = 0i32;
+    let mut upgraded_drafts: Vec<String> = Vec::new();
     let mut retired_undo: Vec<crate::undo::UndoRetired> = Vec::new();
     for b in &mut arr {
         if !b.alive {
@@ -655,11 +679,15 @@ fn handle_remember(
                         .filter(|t| new_subj.iter().any(|u| u == *t))
                         .count();
                     let min_l = old_subj.len().min(new_subj.len());
-                    shared >= 2 && min_l > 0 && shared * 2 >= min_l
+                    (shared >= 2 && min_l > 0 && shared * 3 >= min_l)
+                        || (b.key.starts_with("cap_") && dsim >= 0.55)
                 };
             if dsim >= 0.72 || recent_hook_dup {
                 if b.version > mv {
                     mv = b.version;
+                }
+                if recent_hook_dup {
+                    upgraded_drafts.push(b.key.clone());
                 }
                 retired_undo.push(crate::undo::UndoRetired {
                     key: b.key.clone(),
@@ -681,6 +709,7 @@ fn handle_remember(
         created_epoch: now_epoch(),
         alive: true,
         version: mv + 1,
+        source_file: "mcp".to_string(),
         ..Default::default()
     });
 
@@ -703,12 +732,61 @@ fn handle_remember(
     );
 
     let action = if mv > 0 || superseded > 0 { "updated" } else { "saved" };
-    let msg = if superseded > 0 {
+    let msg = if !upgraded_drafts.is_empty() {
+        format!(
+            "Saved key={} v{} (upgraded capture draft: {})",
+            clean_k,
+            mv + 1,
+            upgraded_drafts.join(", ")
+        )
+    } else if superseded > 0 {
         format!("Saved key={} v{} (superseded {})", clean_k, mv + 1, superseded)
     } else {
         format!("Saved key={} v{}", clean_k, mv + 1)
     };
     emit_result(id, &msg, Some(crate::activity::mutation(action, &clean_k)));
+}
+
+fn handle_polish_plan(
+    id: &serde_json::Value,
+    args: &serde_json::Map<String, serde_json::Value>,
+    jsonl_path: &Path,
+    cart_path: Option<&Path>,
+    bm: Option<&BertModel>,
+    model_opt: Option<&Path>,
+) {
+    let include_all = args
+        .get("include_all")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let personal = args
+        .get("personal")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let (target_j, target_c) = if personal {
+        let Some(home) = crate::os::home_dir() else {
+            emit_tool_error(id, "Could not determine home directory");
+            return;
+        };
+        let base = home.join(".dotengram");
+        (base.join("me.jsonl"), Some(base.join("me.engram")))
+    } else {
+        (jsonl_path.to_path_buf(), cart_path.map(Path::to_path_buf))
+    };
+
+    match crate::polish::build_polish_plan(
+        &target_j,
+        target_c.as_deref(),
+        bm,
+        model_opt,
+        include_all,
+    ) {
+        Ok(plan) => {
+            let text = serde_json::to_string_pretty(&plan).unwrap_or_default();
+            emit_tool_ok(id, &text);
+        }
+        Err(e) => emit_tool_error(id, &format!("polish_plan: {e}")),
+    }
 }
 
 fn handle_enrich(
